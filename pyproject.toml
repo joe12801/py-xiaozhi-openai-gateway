@@ -1,0 +1,182 @@
+[project]
+name = "py-xiaozhi"
+dynamic = ["version"]
+description = "小智 AI 客户端 - 跨平台语音助手"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Junsen", email = "junsen@example.com" }]
+keywords = ["ai", "voice-assistant", "xiaozhi"]
+
+dependencies = [
+    # 音频处理
+    "numpy>=1.26.0",
+    "sounddevice>=0.4.4",
+    "soxr>=0.5.0",
+    "opuslib>=3.0.1",
+    # 网络通信
+    "aiohttp>=3.9.0",
+    "websockets>=11.0.3",
+    "paho-mqtt>=2.1.0",
+    "requests>=2.31.0",
+    # AI/ML
+    "openai>=1.0.0",
+    "sherpa-onnx>=1.12.26",
+    "sherpa-onnx-core>=1.12.26; sys_platform != 'win32'",
+    # 图像处理
+    "opencv-python-headless>=4.9.0",
+    "pillow>=10.0.0",
+    # 加密
+    "cryptography>=42.0.0",
+    # 工具库
+    "psutil>=5.9.0",
+    "py-machineid>=0.6.0",
+    "platformdirs>=4.0.0",
+    # 中文处理
+    "pypinyin>=0.51.0",
+    # 剪贴板
+    "pyperclip>=1.8.0",
+    # 快捷键 (跨平台基础)
+    "pynput>=1.7.6",
+    # ============================================================
+    # 平台特定依赖 (根据系统自动安装)
+    # ============================================================
+    # macOS 依赖
+    "applescript>=2021.2.9; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'",
+    # Windows 依赖
+    "comtypes>=1.4.0; sys_platform == 'win32'",
+    "pycaw>=20230407; sys_platform == 'win32'",
+    "pywin32>=306; sys_platform == 'win32'",
+    # Linux 依赖 (GPIO 模式)
+    "gpiozero>=2.0.1; sys_platform == 'linux'",
+    "lgpio>=0.2.2.0; sys_platform == 'linux'",
+]
+
+[project.optional-dependencies]
+# GUI 模式额外依赖
+# 使用 `uv sync --extra gui` 或 `pip install '.[gui]'` 启用
+gui = [
+    # PySide6 6.12.x on Python 3.10/3.11 hits PYSIDE-3509
+    # (Fatal Python error: none_dealloc: deallocating None).
+    "PySide6>=6.6.0,<6.12; python_version < '3.12'",
+    "PySide6>=6.6.0; python_version >= '3.12'",
+    "qasync>=0.27.1",
+]
+
+# macOS 特定依赖 (已通过环境标记自动安装，保留用于显式安装)
+macos = [
+    "applescript>=2021.2.9",
+    "pyobjc-framework-Quartz>=10.0",
+    "pyobjc-framework-Cocoa>=10.0",
+]
+
+# Windows 特定依赖 (已通过环境标记自动安装，保留用于显式安装)
+windows = [
+    "comtypes>=1.4.0",
+    "pycaw>=20230407",
+    "pywin32>=306",
+]
+
+# Linux 特定依赖 (GPIO 模式)
+linux = [
+    "gpiozero>=2.0.1",
+    "lgpio>=0.2.2.0",
+]
+# TUI 全屏终端模式：uv sync --extra tui
+tui = [
+    "textual>=0.80.0",
+]
+
+# 注意：树莓派 CSI 不要用 pip extra 装 picamera2。
+# picamera2 依赖 python-prctl（仅 Linux），在 macOS 上 uv sync/run 会直接编译失败。
+# Pi Bookworm 请用系统包：sudo apt install python3-picamera2
+# 代码在 import 到 picamera2 时自动启用 CSI 后端（CAMERA.backend=auto/picamera2）。
+
+[project.scripts]
+xiaozhi = "src.cli:main"
+xiaozhi-openai = "openai_gateway.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/huangjunsen0406/py-xiaozhi"
+Repository = "https://github.com/huangjunsen0406/py-xiaozhi"
+
+# ============================================================
+# 依赖组 (uv/pip 通用)
+# ============================================================
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.0.0",
+    "ruff>=0.4.0",
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+]
+
+# ============================================================
+# Ruff 配置 (替代 black + isort + flake8)
+# ============================================================
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # Pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # line too long (handled by formatter)
+    "B008",  # function call in default argument
+    "C901",  # too complex
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+
+# ============================================================
+# pytest 配置
+# ============================================================
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+python_files = ["test_*.py", "*_test.py"]
+
+# ============================================================
+# 构建系统
+# ============================================================
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Extract the runtime constant without importing application modules.
+[tool.hatch.version]
+path = "src/constants/system.py"
+pattern = '(?m)^\s*APP_VERSION\s*=\s*"(?P<version>[^"]+)"'
+
+[tool.hatch.build]
+dev-mode-dirs = ["."]
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src", "openai_gateway", "assets", "models", "libs/libopus", "libs/webrtc_apm", "libs/system_loopback"]
+exclude = ["**/__pycache__", "**/*.pyc", "libs/system_loopback/native"]
+
+[tool.hatch.build.targets.wheel.sources]
+"assets" = "src/_resources/assets"
+"models" = "src/_resources/models"
+"libs" = "src/_resources/libs"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "assets", "models", "libs", "main.py", "README.md", "LICENSE", "pyproject.toml"]
+exclude = ["**/__pycache__", "**/*.pyc", "libs/ffmpeg"]
