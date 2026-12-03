@@ -1,33 +1,16 @@
-<p align="center" class="trendshift">
-  <a href="https://trendshift.io/repositories/14130" target="_blank">
-    <img src="https://trendshift.io/api/badge/repositories/14130" alt="Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/>
-  </a>
-</p>
-<p align="center">
-  <a href="https://github.com/huangjunsen0406/py-xiaozhi/releases/latest">
-    <img src="https://img.shields.io/github/v/release/huangjunsen0406/py-xiaozhi?style=flat-square&logo=github&color=blue" alt="Release"/>
-  </a>
-  <a href="https://opensource.org/licenses/MIT">
-    <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="License: MIT"/>
-  </a>
-  <a href="https://github.com/huangjunsen0406/py-xiaozhi/stargazers">
-    <img src="https://img.shields.io/github/stars/huangjunsen0406/py-xiaozhi?style=flat-square&logo=github" alt="Stars"/>
-  </a>
-  <a href="https://github.com/huangjunsen0406/py-xiaozhi/releases/latest">
-    <img src="https://img.shields.io/github/downloads/huangjunsen0406/py-xiaozhi/total?style=flat-square&logo=github&color=52c41a1&maxAge=86400" alt="Download"/>
-  </a>
-  <a href="https://gitee.com/huang-jun-sen/py-xiaozhi">
-    <img src="https://img.shields.io/badge/Gitee-FF5722?style=flat-square&logo=gitee" alt="Gitee"/>
-  </a>
-  <a href="https://huangjunsen0406.github.io/py-xiaozhi/guide/00_%E6%96%87%E6%A1%A3%E7%9B%AE%E5%BD%95.html">
-    <img alt="使用文档" src="https://img.shields.io/badge/使用文档-点击查看-blue?labelColor=2d2d2d" />
-  </a>
-  <a href="https://atomgit.com/huangjunsen0406/py-xiaozhi">
-    <img src="./assets/AtomGit.svg" alt="AtomGit" height="20"/>
-  </a>
-</p>
+# py-xiaozhi 中文说明
 
-简体中文 | [English](README.md)
+> **这是上游项目的语音助手文档。**
+> 本仓库 `py-xiaozhi-openai-gateway` 的主要新增内容是 **OpenAI 兼容网关**，
+> 入口说明请看 [README.md](README.md)，实现细节见 [openai_gateway/README.md](openai_gateway/README.md)。
+>
+> 只想把它当 OpenAI 接口用的话，**不需要**读下面的语音助手内容，直接看
+> [README.md 的快速开始](README.md#快速开始)即可。
+
+本文件描述上游 py-xiaozhi 的完整功能：实时语音、视觉理解、MCP 插件、IoT 控制。
+相关链接：[上游仓库](https://github.com/huangjunsen0406/py-xiaozhi) ·
+[使用文档](https://huangjunsen0406.github.io/py-xiaozhi/) ·
+[English](README.md)
 
 ## ❤️赞助商
 
