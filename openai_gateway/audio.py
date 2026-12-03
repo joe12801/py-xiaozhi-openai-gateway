@@ -337,14 +337,25 @@ async def to_opus_packets(
 
 
 async def opus_to_format(
-    packets: list[bytes], *, sample_rate: int = 24000, fmt: str = "mp3"
+    packets: list[bytes],
+    *,
+    sample_rate: int = 24000,
+    fmt: str = "mp3",
+    gain: float = 1.0,
 ) -> bytes:
-    """Transcode captured Opus packets into the requested container."""
+    """Transcode captured Opus packets into the requested container.
+
+    ``gain`` (0.0-1.0) applies the virtual device volume as an ffmpeg volume
+    filter.  ``opus``/``ogg`` are returned as the untouched Ogg stream, so the
+    gain does not apply there.
+    """
     fmt = (fmt or "mp3").lower()
     ogg = build_ogg_opus(packets, sample_rate=sample_rate)
     if fmt in ("opus", "ogg"):
         return ogg
     args = ["-i", "pipe:0", "-vn"]
+    if 0.0 <= gain < 0.999:
+        args += ["-af", f"volume={max(gain, 0.0):.3f}"]
     if fmt == "mp3":
         args += ["-c:a", "libmp3lame", "-b:a", "64k", "-f", "mp3"]
     elif fmt == "wav":

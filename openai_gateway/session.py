@@ -22,12 +22,26 @@ from src.protocols.websocket_protocol import WebsocketProtocol
 from src.utils.config_manager import ConfigManager
 
 from .audio import packet_duration_ms
+from .controls import CONTROL_TOOLS, DeviceState
+from .controls import dispatch as dispatch_control
+from .controls import tool_specs as control_tool_specs
 from .prompt import RenderedPrompt, render_speech_prompt
 
 logger = get_logger()
 
 _CLOSED = object()
 _EMOJI_ONLY = re.compile(r"^[^\w\u4e00-\u9fff]+$")
+# 模型偶尔把工具调用名当正文吐出来（"% self.audio_speaker.set_volume..."）
+_TOOL_ECHO = re.compile(r"self\.[A-Za-z_]+(?:\.[A-Za-z_]+)*", re.I)
+
+
+def _clean_sentence(text: str) -> str:
+    """Strip tool-call echoes that would otherwise be spoken by TTS."""
+    cleaned = _TOOL_ECHO.sub(" ", text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    cleaned = cleaned.strip("%$％＄· ")
+    cleaned = re.sub(r"^(?:\.{2,}|…+)\s*", "", cleaned)
+    return cleaned
 _NON_WORD = re.compile(r"[\s\W_]+", re.UNICODE)
 
 
@@ -131,6 +145,9 @@ class XiaozhiSession:
 
         self._pending_prompt = ""
         self._tool_called = False
+
+        # 虚拟设备的可控状态（音量/亮度/主题），与官方固件同名工具共享
+        self.controls = DeviceState()
 
         # 语音合成时按句收集音频：[(句子文本, [opus 帧...]), ...]
         self._tts_segments: list[list] | None = None
@@ -347,7 +364,7 @@ class XiaozhiSession:
                     detail = message.get("message") or "服务端告警"
                     raise XiaozhiError(f"小智服务端提示: {detail}")
                 if msg_type == "llm":
-                    candidate = str(message.get("text") or "").strip()
+                    candidate = _clean_sentence(str(message.get("text") or "").strip())
                     if candidate and not _EMOJI_ONLY.match(candidate):
                         fallback.append(candidate)
                     continue
@@ -364,7 +381,7 @@ class XiaozhiSession:
                     if waiting_tool:
                         # Pre-tool chatter ("let me check...") is not the answer.
                         continue
-                    sentence = str(message.get("text") or "")
+                    sentence = _clean_sentence(str(message.get("text") or ""))
                     if sentence:
                         first_chunk = False
                         if self._tts_segments is not None:
@@ -519,10 +536,26 @@ class XiaozhiSession:
                 "serverInfo": {"name": "xiaozhi-openai-gateway", "version": "1.0.0"},
             }
         elif method == "tools/list":
-            result = {"tools": [_TOOL_SPEC]}
+            result = {"tools": [_TOOL_SPEC, *control_tool_specs()]}
         elif method == "tools/call":
             name = params.get("name")
-            if name == TOOL_NAME and self._pending_prompt:
+            if name in CONTROL_TOOLS:
+                outcome = dispatch_control(
+                    name,
+                    params.get("arguments") or {},
+                    self.controls,
+                    model=self._model_name,
+                    connected=self.is_connected,
+                )
+                if outcome is not None:
+                    logger.debug("设备控制工具：%s", name)
+                    result = outcome
+                else:  # pragma: no cover - CONTROL_TOOLS 与 dispatch 保持同步
+                    result = {
+                        "content": [{"type": "text", "text": "未实现的设备工具"}],
+                        "isError": True,
+                    }
+            elif name == TOOL_NAME and self._pending_prompt:
                 self._tool_called = True
                 self._queue.put_nowait({"type": "__tool_called"})
                 logger.debug(

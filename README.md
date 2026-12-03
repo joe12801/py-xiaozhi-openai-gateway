@@ -110,6 +110,8 @@ print(client.chat.completions.create(
 | POST | `/v1/completions` | 旧版 prompt 接口，内部转 chat |
 | POST | `/v1/audio/transcriptions` | 语音识别，mp3/wav/m4a/webm/ogg/flac 输入，输出 json/text/srt/vtt |
 | POST | `/v1/audio/speech` | 语音合成，输出 mp3/opus/aac/flac/wav/pcm |
+| GET | `/v1/device` | 读取虚拟设备状态（音量、亮度、主题、网络、运行时长） |
+| POST | `/v1/device` | 直接设置 `volume` / `brightness` / `theme`，不用经过模型 |
 | GET | `/v1/models` | 返回主模型与别名 |
 | GET | `/health` | 连接状态、设备号、是否繁忙 |
 | GET | `/` | 能力清单与接口列表 |
@@ -191,6 +193,44 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 视频抽帧需要 `ffmpeg` **和** `ffprobe`；只传图片不需要。
 同一张图（内容哈希相同）会命中内存缓存，重复提问不重复计费。
+
+---
+
+## 设备控制
+
+官方固件向模型暴露 5 个设备端工具。网关把自己伪装成设备，因此复刻了其中 4 个
+控制类工具，**名字、参数区间、返回结构都和固件一致**（见 `main/mcp_tools.cc`）：
+
+| 工具 | 参数 | 在本网关上的效果 |
+| --- | --- | --- |
+| `self.get_device_status` | 无 | 返回 JSON：音量、亮度、主题、网络、运行时长、视觉后端 |
+| `self.audio_speaker.set_volume` | `volume` 0–100 | **真实生效**：作为 `/v1/audio/speech` 的输出增益 |
+| `self.screen.set_brightness` | `brightness` 0–100 | 无物理屏幕，记录并上报 |
+| `self.screen.set_theme` | `theme` = `light`/`dark` | 无物理屏幕，记录并上报 |
+| `self.camera.take_photo` | `question` | 见「图片与视频理解」一节 |
+
+所以直接对话就能控制：
+
+```
+你：把音量调到 30
+小智：（调用 self.audio_speaker.set_volume）音量已调到30啦。
+```
+
+不想经过模型时，用 REST 直接改：
+
+```bash
+curl http://127.0.0.1:8000/v1/device -H "Authorization: Bearer sk-xiaozhi-test"
+
+curl -X POST http://127.0.0.1:8000/v1/device \
+  -H "Authorization: Bearer sk-xiaozhi-test" -H "Content-Type: application/json" \
+  -d '{"volume":40,"theme":"dark"}'
+```
+
+体积小但有用的一点：`volume` 会影响语音合成的响度（`-af volume=` 增益），
+0 等于静音；`opus`/`ogg` 是 Opus 裸流直通，不做增益。
+
+模型偶尔会把工具名当正文吐出来（`% self.audio_speaker.set_volume...`），
+网关在流式输出前会过滤这类残留，避免被 TTS 念出来。
 
 ---
 
@@ -282,6 +322,7 @@ openai_gateway/
 ├── session.py    # 小智 WSS 会话、16 字直发、MCP 工具注入、语音收发、排队与超时
 ├── audio.py      # ffmpeg 桥接：任意音频 ↔ Opus 包、Ogg 封装与解封装
 ├── vision.py     # 图片/视频 → 外部视觉模型 → 文字描述（含抽帧与缓存）
+├── controls.py   # 复刻固件的 4 个设备控制工具（音量/亮度/主题/状态）
 ├── prompt.py     # messages → 提示词渲染、历史截断、token 估算
 ├── device.py     # OTA 刷新、设备绑定、本地状态
 ├── settings.py   # 配置项与环境变量
@@ -294,7 +335,7 @@ openai_gateway/
 
 ```bash
 .venv/bin/pip install pytest pytest-asyncio ruff
-.venv/bin/python -m pytest tests/test_openai_gateway.py tests/test_vision.py -q
+.venv/bin/python -m pytest tests/test_openai_gateway.py tests/test_vision.py tests/test_controls.py -q
 .venv/bin/ruff check openai_gateway
 ```
 

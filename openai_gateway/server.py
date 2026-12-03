@@ -29,6 +29,8 @@ from .audio import (
     to_opus_packets,
     total_duration_ms,
 )
+from .controls import BRIGHTNESS_TOOL, THEME_TOOL, VOLUME_TOOL, DeviceState
+from .controls import dispatch as dispatch_control
 from .prompt import estimate_tokens, render_prompt
 from .session import (
     XiaozhiBusyError,
@@ -44,6 +46,7 @@ logger = get_logger()
 
 SETTINGS_KEY = web.AppKey("settings", GatewaySettings)
 SESSION_KEY = web.AppKey("session", XiaozhiSession)
+DEVICE_KEY = web.AppKey("device", DeviceState)
 STREAM_KEY = web.RequestKey("stream_started", bool)
 
 _JSON_DUMPS = lambda obj: json.dumps(obj, ensure_ascii=False)  # noqa: E731
@@ -689,7 +692,11 @@ async def handle_speech(request: web.Request) -> web.Response:
 
     try:
         packets, sample_rate = await session.speak(text)
-        audio = await opus_to_format(packets, sample_rate=sample_rate, fmt=fmt)
+        controls = getattr(session, "controls", None)
+        gain = controls.gain if controls is not None else 1.0
+        audio = await opus_to_format(
+            packets, sample_rate=sample_rate, fmt=fmt, gain=gain
+        )
     except AudioError as exc:
         return _openai_error(502, str(exc), "server_error", "audio_convert_failed")
     except (
@@ -756,6 +763,7 @@ async def handle_index(request: web.Request) -> web.Response:
                 "/v1/completions",
                 "/v1/audio/transcriptions",
                 "/v1/audio/speech",
+                "/v1/device",
                 "/health",
             ],
             "capabilities": {
@@ -764,9 +772,74 @@ async def handle_index(request: web.Request) -> web.Response:
                 "transcription": has_ffmpeg(),
                 "speech": has_ffmpeg(),
                 "embeddings": False,
-                "vision": False,
+                "vision": settings.vision_enabled,
+                "video": settings.vision_enabled and has_ffmpeg(),
+                "device_control": True,
             },
             "note": "小智免费后台的 OpenAI 兼容接口：文本对话 + 语音识别 + 语音合成",
+            "device_tools": [
+                "self.get_device_status",
+                "self.audio_speaker.set_volume",
+                "self.screen.set_brightness",
+                "self.screen.set_theme",
+            ],
+        },
+        dumps=_JSON_DUMPS,
+    )
+
+
+async def handle_device_get(request: web.Request) -> web.Response:
+    """Expose the virtual device state (mirrors ``self.get_device_status``)."""
+    settings: GatewaySettings = request.app[SETTINGS_KEY]
+    session: XiaozhiSession = request.app[SESSION_KEY]
+    state: DeviceState = request.app[DEVICE_KEY]
+    return web.json_response(
+        state.status(
+            model=settings.model_name,
+            connected=session.is_connected,
+            vision=settings.vision_model,
+        ),
+        dumps=_JSON_DUMPS,
+    )
+
+
+async def handle_device_set(request: web.Request) -> web.Response:
+    """Set volume / brightness / theme without going through the model."""
+    settings: GatewaySettings = request.app[SETTINGS_KEY]
+    session: XiaozhiSession = request.app[SESSION_KEY]
+    state: DeviceState = request.app[DEVICE_KEY]
+
+    try:
+        body = await _read_json(request)
+    except ValueError as exc:
+        return _openai_error(400, str(exc))
+
+    changes: list[str] = []
+    if "volume" in body:
+        changes.append(VOLUME_TOOL)
+    if "brightness" in body:
+        changes.append(BRIGHTNESS_TOOL)
+    if "theme" in body:
+        changes.append(THEME_TOOL)
+    if not changes:
+        return _openai_error(
+            400, "请求体需包含 volume / brightness / theme 至少一项", "invalid_request_error"
+        )
+
+    for tool in changes:
+        outcome = dispatch_control(tool, body, state)
+        if outcome is not None and outcome.get("isError"):
+            text = outcome["content"][0]["text"]
+            return _openai_error(400, text, "invalid_request_error", "bad_argument")
+
+    return web.json_response(
+        {
+            "ok": True,
+            "state": state.status(
+                model=settings.model_name,
+                connected=session.is_connected,
+                vision=settings.vision_model,
+            ),
         },
         dumps=_JSON_DUMPS,
     )
@@ -784,6 +857,11 @@ def create_app(settings: GatewaySettings, session: XiaozhiSession) -> web.Applic
     )
     app[SETTINGS_KEY] = settings
     app[SESSION_KEY] = session
+    state = getattr(session, "controls", None)
+    if not isinstance(state, DeviceState):
+        state = DeviceState()
+        session.controls = state
+    app[DEVICE_KEY] = state
     app.router.add_get("/", handle_index)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/v1/models", handle_models)
@@ -791,6 +869,8 @@ def create_app(settings: GatewaySettings, session: XiaozhiSession) -> web.Applic
     app.router.add_post("/v1/completions", handle_completions)
     app.router.add_post("/v1/audio/transcriptions", handle_transcriptions)
     app.router.add_post("/v1/audio/speech", handle_speech)
+    app.router.add_get("/v1/device", handle_device_get)
+    app.router.add_post("/v1/device", handle_device_set)
     app.router.add_post("/v1/embeddings", handle_unsupported)
     app.router.add_post("/v1/audio/translations", handle_unsupported)
     app.router.add_route("OPTIONS", "/{tail:.*}", options_handler)
