@@ -67,7 +67,7 @@ def test_render_multimodal_content_parts():
         ]
     )
     assert "描述这张图" in rendered.full
-    assert "不支持图像输入" in rendered.full
+    assert "[图片]" in rendered.full
 
 
 def test_estimate_tokens_grows_with_text():

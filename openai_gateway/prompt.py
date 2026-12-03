@@ -48,7 +48,9 @@ def content_to_text(content) -> str:
             if ptype in ("text", "input_text") and isinstance(part.get("text"), str):
                 parts.append(part["text"])
             elif ptype in ("image_url", "input_image"):
-                parts.append("[图片：小智文本接口不支持图像输入]")
+                parts.append("[图片]")
+            elif ptype in ("video_url", "input_video"):
+                parts.append("[视频]")
             elif isinstance(part.get("text"), str):
                 parts.append(part["text"])
         return "\n".join(p for p in parts if p)

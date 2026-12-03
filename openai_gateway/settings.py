@@ -59,6 +59,13 @@ class GatewaySettings:
     max_tts_chars: int = 1200
     tts_format: str = "mp3"
     model_aliases: str = ""
+    vision_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
+    vision_api_key: str | None = None
+    vision_model: str = ""
+    vision_prompt: str | None = None
+    vision_timeout: float = 60.0
+    vision_max_frames: int = 4
+    vision_max_mb: int = 12
     verbose: bool = False
 
     @classmethod
@@ -86,6 +93,16 @@ class GatewaySettings:
             max_tts_chars=_env_int("XIAOZHI_OPENAI_TTS_MAX_CHARS", 1200),
             tts_format=_env_str("XIAOZHI_OPENAI_TTS_FORMAT", "mp3") or "mp3",
             model_aliases=_env_str("XIAOZHI_OPENAI_MODEL_ALIASES", "") or "",
+            vision_base_url=_env_str(
+                "XIAOZHI_OPENAI_VISION_BASE_URL", "https://open.bigmodel.cn/api/paas/v4"
+            )
+            or "https://open.bigmodel.cn/api/paas/v4",
+            vision_api_key=_env_str("XIAOZHI_OPENAI_VISION_API_KEY"),
+            vision_model=_env_str("XIAOZHI_OPENAI_VISION_MODEL", "") or "",
+            vision_prompt=_env_str("XIAOZHI_OPENAI_VISION_PROMPT"),
+            vision_timeout=_env_float("XIAOZHI_OPENAI_VISION_TIMEOUT", 60.0),
+            vision_max_frames=_env_int("XIAOZHI_OPENAI_VISION_MAX_FRAMES", 4),
+            vision_max_mb=_env_int("XIAOZHI_OPENAI_VISION_MAX_MB", 12),
             verbose=_env_str("XIAOZHI_OPENAI_VERBOSE", "0") in ("1", "true", "True"),
         )
 
@@ -119,6 +136,19 @@ class GatewaySettings:
             "pcm",
         ):
             raise ValueError("tts_format 只能是 mp3/opus/aac/flac/wav/pcm")
+        if self.vision_timeout <= 0:
+            raise ValueError("视觉模型超时必须大于 0")
+        if not (1 <= self.vision_max_frames <= 16):
+            raise ValueError("vision_max_frames 取值范围 1-16")
+        if self.vision_max_mb < 1:
+            raise ValueError("视觉媒体大小上限至少 1MB")
+        if self.vision_model and not self.vision_base_url:
+            raise ValueError("配置了 vision_model 时必须同时提供 vision_base_url")
+
+    @property
+    def vision_enabled(self) -> bool:
+        """True when an external vision backend is configured."""
+        return bool(self.vision_model)
 
     @property
     def model_names(self) -> list[str]:

@@ -68,6 +68,13 @@ def _settings_from_args(args: argparse.Namespace) -> GatewaySettings:
         "max_tts_chars",
         "tts_format",
         "model_aliases",
+        "vision_base_url",
+        "vision_api_key",
+        "vision_model",
+        "vision_prompt",
+        "vision_timeout",
+        "vision_max_frames",
+        "vision_max_mb",
         "verbose",
     ):
         value = getattr(args, attr, None)
@@ -244,6 +251,20 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "mcp", "direct"],
         help="auto=短句直发/长文走 MCP；mcp=始终走工具注入；direct=只用 16 字内文本通道",
     )
+    p_serve.add_argument(
+        "--vision-base-url",
+        help="视觉模型的 OpenAI 兼容地址（默认智谱 https://open.bigmodel.cn/api/paas/v4）",
+    )
+    p_serve.add_argument("--vision-api-key", help="视觉模型 API Key")
+    p_serve.add_argument(
+        "--vision-model",
+        help="视觉模型名（如 glm-4v-flash）；不填则关闭图片/视频理解",
+    )
+    p_serve.add_argument("--vision-timeout", type=float, help="单次视觉推理超时（秒）")
+    p_serve.add_argument(
+        "--vision-max-frames", type=int, help="视频抽帧数量（1-16，默认 4）"
+    )
+    p_serve.add_argument("--vision-max-mb", type=int, help="图片/视频大小上限（MB）")
     p_serve.add_argument(
         "--no-history", action="store_true", help="忽略请求里的历史消息"
     )

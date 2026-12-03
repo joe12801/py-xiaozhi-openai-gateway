@@ -38,6 +38,7 @@ from .session import (
     XiaozhiTimeoutError,
 )
 from .settings import GatewaySettings
+from .vision import VisionError, VisionNotConfigured, expand_messages, has_media
 
 logger = get_logger()
 
@@ -355,6 +356,16 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
 
     if int(body.get("n") or 1) != 1:
         return _openai_error(400, "仅支持 n=1")
+
+    if has_media(messages):
+        try:
+            messages = await expand_messages(messages, settings)
+        except VisionNotConfigured as exc:
+            return _openai_error(
+                400, str(exc), "invalid_request_error", "vision_not_configured"
+            )
+        except VisionError as exc:
+            return _openai_error(502, str(exc), "server_error", "vision_error")
 
     prompt = render_prompt(
         messages,

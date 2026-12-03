@@ -106,7 +106,7 @@ print(client.chat.completions.create(
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/v1/chat/completions` | 文本对话，支持 `stream`、`stream_options.include_usage`、`n=1` |
+| POST | `/v1/chat/completions` | 文本对话，支持 `stream`、`stream_options.include_usage`、`n=1`，以及配置视觉模型后的 `image_url` / `video_url` |
 | POST | `/v1/completions` | 旧版 prompt 接口，内部转 chat |
 | POST | `/v1/audio/transcriptions` | 语音识别，mp3/wav/m4a/webm/ogg/flac 输入，输出 json/text/srt/vtt |
 | POST | `/v1/audio/speech` | 语音合成，输出 mp3/opus/aac/flac/wav/pcm |
@@ -127,6 +127,70 @@ print(client.chat.completions.create(
 
 状态码：`400` 参数错误 · `401` 密钥错误 · `429` 设备排队超时 · `501` 能力不支持 ·
 `502` 后端异常 · `503` 连接失败或缺少 ffmpeg · `504` 回复/识别超时 · `500` 内部错误。
+
+---
+
+## 图片与视频理解
+
+免费的 `api.tenclass.net` 后端是**纯文本**模型，视觉是平台内测能力，设备侧接不进去。
+协议层可以看到这一点：官方固件 `Esp32Camera::Explain()` 把 vision 端点的 HTTP 响应体**原样**
+当作工具结果返回，而 `api.xiaozhi.me/vision/explain` 只回一个 `uuid` 加一句
+`Please call the tool image_to_text`——那个工具注册在平台侧，免费账号没有。
+
+所以网关自己补这一层：收到 `image_url` / `video_url` 后，先把媒体交给外部视觉模型转成文字，
+再把文字拼进提示词送进小智对话。小智本身始终只看到文本，其余接口行为不变。
+
+### 开启方式
+
+任意 OpenAI 兼容的视觉端点都行，推荐智谱 `glm-4v-flash`（免费）。
+网关只读环境变量和命令行参数，用 `export` 或写进启动脚本：
+
+```bash
+# 智谱
+export XIAOZHI_OPENAI_VISION_BASE_URL=https://open.bigmodel.cn/api/paas/v4
+export XIAOZHI_OPENAI_VISION_API_KEY=你的key
+export XIAOZHI_OPENAI_VISION_MODEL=glm-4v-flash
+```
+
+也可以用命令行参数：
+
+```bash
+xiaozhi-openai serve --vision-model glm-4v-flash --vision-api-key 你的key
+```
+
+换成 OpenAI / 通义 / 硅基流动只需改 `BASE_URL` 与 `MODEL`，接口形状一致。
+**`VISION_MODEL` 为空时该能力关闭**，带图请求会返回 `400 vision_not_configured` 并说明怎么配。
+
+### 用法
+
+图片直接传 URL 或 base64：
+
+```bash
+curl http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer sk-xiaozhi-test" -H "Content-Type: application/json" \
+  -d '{"model":"xiaozhi","messages":[{"role":"user","content":[
+        {"type":"text","text":"这是什么？"},
+        {"type":"image_url","image_url":{"url":"https://example.com/cat.jpg"}}]}]}'
+```
+
+视频用 `video_url`（mp4/mov/webm 等），网关用 `ffmpeg` 按时间均匀抽帧，
+默认 4 帧，逐帧描述后带时间戳合并：
+
+```bash
+{"type":"video_url","video_url":{"url":"https://example.com/clip.mp4"}}
+```
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `XIAOZHI_OPENAI_VISION_MODEL` | 空（关闭） | 视觉模型名 |
+| `XIAOZHI_OPENAI_VISION_BASE_URL` | 智谱 v4 | OpenAI 兼容基址 |
+| `XIAOZHI_OPENAI_VISION_API_KEY` | 空 | 视觉模型 key |
+| `XIAOZHI_OPENAI_VISION_MAX_FRAMES` | 4 | 视频抽帧数（1-16） |
+| `XIAOZHI_OPENAI_VISION_MAX_MB` | 12 | 单张图/单个视频大小上限 |
+| `XIAOZHI_OPENAI_VISION_TIMEOUT` | 60 | 单次推理超时（秒） |
+
+视频抽帧需要 `ffmpeg` **和** `ffprobe`；只传图片不需要。
+同一张图（内容哈希相同）会命中内存缓存，重复提问不重复计费。
 
 ---
 
@@ -199,8 +263,11 @@ chmod +x ~/start_gateway.sh
 4. **语音识别是「实时推流」**。音频要按设备协议逐帧推送，10 秒音频大约耗时
    10 秒 + 1~2 秒处理时间；`--asr-speed 2` 可加速，过高会丢帧。
 5. **语音合成音色固定**。`voice` / `speed` 参数无效，音色与语速由后台角色决定。
-6. **不支持**：向量化、翻译、图像输入、tool calling、`logprobs`、`n>1`。
-   `image_url` 会被替换成占位文本；`/v1/embeddings` 与 `/v1/audio/translations` 返回 501。
+6. **图像/视频理解要自带视觉 key**。小智免费后端没有视觉能力（见上一节），
+   网关是靠外部视觉模型先把媒体转成文字。没配 `VISION_MODEL` 时带图请求返回
+   `400 vision_not_configured`。视觉那一步延迟 2–10 秒，视频按帧数线性叠加。
+7. **不支持**：向量化、翻译、tool calling、`logprobs`、`n>1`。
+   `/v1/embeddings` 与 `/v1/audio/translations` 返回 501。
 7. **依赖官方免费服务**。可用性、模型能力、限流都取决于小智后台，随时可能变。
 8. **请勿高频压测**。用的是官方免费额度，遵守小智服务条款，账号风险自负。
 
@@ -214,6 +281,7 @@ openai_gateway/
 ├── server.py     # aiohttp 路由、SSE 流式、鉴权、统一错误结构
 ├── session.py    # 小智 WSS 会话、16 字直发、MCP 工具注入、语音收发、排队与超时
 ├── audio.py      # ffmpeg 桥接：任意音频 ↔ Opus 包、Ogg 封装与解封装
+├── vision.py     # 图片/视频 → 外部视觉模型 → 文字描述（含抽帧与缓存）
 ├── prompt.py     # messages → 提示词渲染、历史截断、token 估算
 ├── device.py     # OTA 刷新、设备绑定、本地状态
 ├── settings.py   # 配置项与环境变量
@@ -226,9 +294,11 @@ openai_gateway/
 
 ```bash
 .venv/bin/pip install pytest pytest-asyncio ruff
-.venv/bin/python -m pytest tests/test_openai_gateway.py -q   # 29 个用例，不访问网络
+.venv/bin/python -m pytest tests/test_openai_gateway.py tests/test_vision.py -q
 .venv/bin/ruff check openai_gateway
 ```
+
+用例不访问网络、不需要 ffmpeg（相关调用都打了桩）。
 
 ---
 
