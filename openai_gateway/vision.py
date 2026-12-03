@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import mimetypes
+import re
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +36,16 @@ FRAME_PROMPT = (
     "这是同一个视频的第 {index}/{total} 帧（约 {seconds:.0f} 秒处）。"
     "请用一句简体中文客观描述这一帧的画面。"
 )
+DEFAULT_OCR_PROMPT = (
+    "这是手写或印刷的文字图片。请把图中内容原样转写成文字，"
+    "保留原有换行和标点。不要解释、不要翻译、不要加引号，只输出文字本身。\n"
+    "如果图中没有可辨认的文字，只输出 NONE，不要编造、不要联想、不要补充任何内容。"
+)
+_OCR_EMPTY_MARKERS = ("none", "n/a", "无文字", "没有文字", "(none)")
+
+# 深色像素占比低于这个值就当作白纸。一个 13px 的点约 0.03%，
+# 一个短横约 0.5%，所以这个阈值能挡误触、放过真的字。
+_BLANK_INK_RATIO = 0.002
 IMAGE_PART_TYPES = ("image_url", "input_image")
 VIDEO_PART_TYPES = ("video_url", "input_video")
 VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv")
@@ -357,6 +368,113 @@ async def _resolve_one(
         )
         descriptions.append(f"[第 {seconds:.0f} 秒] {text}")
     return "视频按时间顺序的关键画面：\n" + "\n".join(descriptions)
+
+
+def ink_coverage(data: bytes) -> float | None:
+    """Fraction of pixels darker than mid-grey, measured with ffmpeg.
+
+    Blank paper makes VL models invent content (实测返回过一份 3D 打印材料清单),
+    so the OCR path short-circuits images with almost no ink.  Returns ``None``
+    when ffmpeg is missing or the blob is undecodable, in which case the caller
+    skips the guard instead of failing the request.
+    """
+    if shutil.which("ffmpeg") is None:
+        return None
+    args = [
+        "ffmpeg",
+        "-v",
+        "info",
+        "-i",
+        "pipe:0",
+        "-frames:v",
+        "1",
+        "-vf",
+        "lutyuv=y='if(lt(val,128),255,0)',signalstats,metadata=mode=print",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        completed = subprocess.run(
+            args, input=data, capture_output=True, timeout=20, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    match = re.search(rb"YAVG=([0-9.]+)", completed.stderr)
+    if match is None:
+        return None
+    return float(match.group(1)) / 255.0
+
+
+async def recognize_text(
+    data: bytes,
+    settings,
+    *,
+    mime: str = "image/png",
+    prompt: str | None = None,
+) -> str:
+    """Transcribe the text in an image without involving the device conversation.
+
+    Handwriting needs a vision model but must not burn a device turn: the caller
+    gets the transcription in about a second, and the free quota stays untouched.
+    """
+    if not settings.vision_model:
+        raise VisionNotConfigured(
+            "网关没有配置视觉模型，无法识别手写。"
+            "请设置 XIAOZHI_OPENAI_VISION_MODEL（以及 BASE_URL / API_KEY），"
+            "例如智谱 glm-4v-flash（免费）。"
+        )
+    max_bytes = max(1, settings.vision_max_mb) * 1048576
+    if len(data) > max_bytes:
+        raise VisionError(f"图片超出大小上限（{len(data) / 1048576:.1f}MB）")
+
+    coverage = await asyncio.to_thread(ink_coverage, data)
+    if coverage is not None and coverage < _BLANK_INK_RATIO:
+        LOGGER.info("OCR 跳过空白图片（墨迹占比 %.4f%%）", coverage * 100)
+        return ""
+
+    timeout = aiohttp.ClientTimeout(total=settings.vision_timeout + 10)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        text = await _describe(
+            session,
+            base_url=settings.vision_base_url,
+            api_key=settings.vision_api_key or "",
+            model=settings.vision_model,
+            data=data,
+            mime=mime or "image/png",
+            prompt=prompt or DEFAULT_OCR_PROMPT,
+            timeout=settings.vision_timeout,
+        )
+    return _tidy_ocr(text)
+
+
+_OCR_FENCE = ("```", "'''")
+_OCR_QUOTE_PAIRS = {
+    '"': '"',
+    "'": "'",
+    "“": "”",
+    "‘": "’",
+    "「": "」",
+    "『": "』",
+    "《": "》",
+}
+
+
+def _tidy_ocr(text: str) -> str:
+    """Drop code fences and stray quoting that VL models like to add."""
+    out = text.strip()
+    for fence in _OCR_FENCE:
+        if out.startswith(fence) and out.endswith(fence) and len(out) > len(fence) * 2:
+            out = out[len(fence) : -len(fence)]
+    out = out.strip()
+    if len(out) > 1 and _OCR_QUOTE_PAIRS.get(out[0]) == out[-1]:
+        out = out[1:-1]
+    out = out.strip()
+    if out.lower() in _OCR_EMPTY_MARKERS:
+        return ""
+    return out
 
 
 async def expand_messages(messages: list[dict[str, Any]], settings) -> list[dict[str, Any]]:

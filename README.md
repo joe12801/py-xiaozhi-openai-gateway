@@ -112,6 +112,7 @@ print(client.chat.completions.create(
 | POST | `/v1/audio/speech` | 语音合成，输出 mp3/opus/aac/flac/wav/pcm |
 | GET | `/v1/device` | 读取虚拟设备状态（音量、亮度、主题、网络、运行时长） |
 | POST | `/v1/device` | 直接设置 `volume` / `brightness` / `theme`，不用经过模型 |
+| POST | `/v1/ocr` | 图片进、文字出：手写/印刷体转写，只调视觉模型，不占设备 |
 | GET | `/v1/models` | 返回主模型与别名 |
 | GET | `/health` | 连接状态、设备号、是否繁忙 |
 | GET | `/` | 能力清单与接口列表 |
@@ -145,6 +146,22 @@ print(client.chat.completions.create(
 ### 开启方式
 
 任意 OpenAI 兼容的视觉端点都行，推荐智谱 `glm-4v-flash`（免费）。
+
+### 手写/OCR 通道
+
+`POST /v1/ocr` 是给输入法、扫描类应用准备的捷径：图片直接换成文字，
+**不经过设备对话**，所以不消耗语音额度、也不占单设备串行队列，一次约 1 秒。
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/ocr \
+  -H "Authorization: Bearer sk-xiaozhi-test" \
+  -F "file=@note.png"
+# {"text": "会议室在三楼东侧", "mime": "image/png", "bytes": 18093}
+```
+
+裸字节（`Content-Type: image/png`）和 multipart 都收；可选用 `prompt` 字段
+覆盖默认提示词（比如让它输出 LaTeX）。图片几乎全白时网关直接返回 `""`，
+不会去问模型——空白纸会让视觉模型编出一整页无关内容，这条守卫是必要的。
 网关只读环境变量和命令行参数，用 `export` 或写进启动脚本：
 
 ```bash
@@ -306,10 +323,13 @@ chmod +x ~/start_gateway.sh
 6. **图像/视频理解要自带视觉 key**。小智免费后端没有视觉能力（见上一节），
    网关是靠外部视觉模型先把媒体转成文字。没配 `VISION_MODEL` 时带图请求返回
    `400 vision_not_configured`。视觉那一步延迟 2–10 秒，视频按帧数线性叠加。
-7. **不支持**：向量化、翻译、tool calling、`logprobs`、`n>1`。
+7. **OCR 依赖视觉 key**。`/v1/ocr` 与 `image_url` 共用同一个视觉后端，
+   没配 `VISION_MODEL` 时返回 `400 vision_not_configured`。空白检测需要
+   `ffmpeg`，没有时跳过检测（仍会调用模型，可能产生幻觉内容）。
+8. **不支持**：向量化、翻译、tool calling、`logprobs`、`n>1`。
    `/v1/embeddings` 与 `/v1/audio/translations` 返回 501。
-7. **依赖官方免费服务**。可用性、模型能力、限流都取决于小智后台，随时可能变。
-8. **请勿高频压测**。用的是官方免费额度，遵守小智服务条款，账号风险自负。
+9. **依赖官方免费服务**。可用性、模型能力、限流都取决于小智后台，随时可能变。
+10. **请勿高频压测**。用的是官方免费额度，遵守小智服务条款，账号风险自负。
 
 ---
 
@@ -321,7 +341,7 @@ openai_gateway/
 ├── server.py     # aiohttp 路由、SSE 流式、鉴权、统一错误结构
 ├── session.py    # 小智 WSS 会话、16 字直发、MCP 工具注入、语音收发、排队与超时
 ├── audio.py      # ffmpeg 桥接：任意音频 ↔ Opus 包、Ogg 封装与解封装
-├── vision.py     # 图片/视频 → 外部视觉模型 → 文字描述（含抽帧与缓存）
+├── vision.py     # 图片/视频 → 外部视觉模型 → 文字；含 OCR、抽帧、空白守卫、缓存
 ├── controls.py   # 复刻固件的 4 个设备控制工具（音量/亮度/主题/状态）
 ├── prompt.py     # messages → 提示词渲染、历史截断、token 估算
 ├── device.py     # OTA 刷新、设备绑定、本地状态

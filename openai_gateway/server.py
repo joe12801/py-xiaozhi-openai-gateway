@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import time
 import uuid
 from typing import Any
@@ -40,7 +41,13 @@ from .session import (
     XiaozhiTimeoutError,
 )
 from .settings import GatewaySettings
-from .vision import VisionError, VisionNotConfigured, expand_messages, has_media
+from .vision import (
+    VisionError,
+    VisionNotConfigured,
+    expand_messages,
+    has_media,
+    recognize_text,
+)
 
 logger = get_logger()
 
@@ -496,10 +503,10 @@ def _session_error(exc: Exception) -> web.Response:
     return _openai_error(500, f"网关内部错误: {exc}", "server_error", "internal_error")
 
 
-async def _read_audio_upload(
+async def _read_upload(
     request: web.Request,
 ) -> tuple[bytes, str, dict[str, str]]:
-    """接受 multipart（标准用法）或裸音频字节（curl 方便）。"""
+    """接受 multipart（标准用法）或裸字节（curl 方便）。音视频和图片共用。"""
     content_type = (request.content_type or "").lower()
     if content_type.startswith("multipart/form-data"):
         try:
@@ -552,7 +559,7 @@ async def handle_transcriptions(request: web.Request) -> web.Response:
     session: XiaozhiSession = request.app[SESSION_KEY]
 
     try:
-        data, _filename, fields = await _read_audio_upload(request)
+        data, _filename, fields = await _read_upload(request)
     except ValueError as exc:
         return _openai_error(400, str(exc))
     if not data:
@@ -717,6 +724,63 @@ async def handle_speech(request: web.Request) -> web.Response:
     )
 
 
+async def handle_ocr(request: web.Request) -> web.Response:
+    """``POST /v1/ocr``: 图片进，文字出。
+
+    手写输入用这条通道：只调视觉模型，不走设备对话，
+    因此不消耗小智额度，也不占单设备的串行队列。
+    """
+    settings: GatewaySettings = request.app[SETTINGS_KEY]
+
+    try:
+        data, filename, fields = await _read_upload(request)
+    except ValueError as exc:
+        return _openai_error(400, str(exc))
+    if not data:
+        return _openai_error(400, "上传的图片为空")
+
+    if not settings.vision_model:
+        return _openai_error(
+            400,
+            "网关没有配置视觉模型，无法识别手写。"
+            "请设置 XIAOZHI_OPENAI_VISION_MODEL（以及 BASE_URL / API_KEY），"
+            "例如智谱 glm-4v-flash（免费）。",
+            "invalid_request_error",
+            "vision_not_configured",
+        )
+
+    mime = _guess_image_mime(filename, data)
+    prompt = str(fields.get("prompt") or "").strip() or None
+
+    try:
+        text = await recognize_text(data, settings, mime=mime, prompt=prompt)
+    except VisionNotConfigured as exc:
+        return _openai_error(
+            400, str(exc), "invalid_request_error", "vision_not_configured"
+        )
+    except VisionError as exc:
+        return _openai_error(502, str(exc), "server_error", "vision_error")
+
+    return web.json_response({"text": text, "mime": mime, "bytes": len(data)})
+
+
+def _guess_image_mime(filename: str, data: bytes) -> str:
+    """按魔数判类型，比信任文件名可靠。"""
+    head = data[:12]
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    guessed, _ = mimetypes.guess_type(filename or "")
+    if guessed and guessed.startswith("image/"):
+        return guessed
+    return "image/png"
+
+
 async def handle_unsupported(request: web.Request) -> web.Response:
     """明确告知做不到的端点，避免客户端拿到裸 404。"""
     path = request.path.rstrip("/")
@@ -764,6 +828,7 @@ async def handle_index(request: web.Request) -> web.Response:
                 "/v1/audio/transcriptions",
                 "/v1/audio/speech",
                 "/v1/device",
+                "/v1/ocr",
                 "/health",
             ],
             "capabilities": {
@@ -775,8 +840,9 @@ async def handle_index(request: web.Request) -> web.Response:
                 "vision": settings.vision_enabled,
                 "video": settings.vision_enabled and has_ffmpeg(),
                 "device_control": True,
+                "ocr": settings.vision_enabled,
             },
-            "note": "小智免费后台的 OpenAI 兼容接口：文本对话 + 语音识别 + 语音合成",
+            "note": "小智免费后台的 OpenAI 兼容接口：文本对话 + 语音识别 + 语音合成 + 识图/OCR",
             "device_tools": [
                 "self.get_device_status",
                 "self.audio_speaker.set_volume",
@@ -871,6 +937,7 @@ def create_app(settings: GatewaySettings, session: XiaozhiSession) -> web.Applic
     app.router.add_post("/v1/audio/speech", handle_speech)
     app.router.add_get("/v1/device", handle_device_get)
     app.router.add_post("/v1/device", handle_device_set)
+    app.router.add_post("/v1/ocr", handle_ocr)
     app.router.add_post("/v1/embeddings", handle_unsupported)
     app.router.add_post("/v1/audio/translations", handle_unsupported)
     app.router.add_route("OPTIONS", "/{tail:.*}", options_handler)
