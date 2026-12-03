@@ -6,6 +6,8 @@ GET  /health
 GET  /v1/models
 POST /v1/chat/completions      (stream and non-stream)
 POST /v1/completions           (legacy prompt API)
+POST /v1/audio/transcriptions  (speech to text)
+POST /v1/audio/speech          (text to speech)
 """
 
 from __future__ import annotations
@@ -20,6 +22,13 @@ from aiohttp import web
 
 from src.logging import get_logger
 
+from .audio import (
+    AudioError,
+    has_ffmpeg,
+    opus_to_format,
+    to_opus_packets,
+    total_duration_ms,
+)
 from .prompt import estimate_tokens, render_prompt
 from .session import (
     XiaozhiBusyError,
@@ -445,15 +454,267 @@ async def handle_models(request: web.Request) -> web.Response:
             "object": "list",
             "data": [
                 {
-                    "id": settings.model_name,
+                    "id": name,
                     "object": "model",
                     "created": 1700000000,
                     "owned_by": "xiaozhi",
                 }
+                for name in settings.model_names
             ],
         },
         dumps=_JSON_DUMPS,
     )
+
+
+# ------------------------------------------------------------------ 语音接口
+
+
+def _session_error(exc: Exception) -> web.Response:
+    """把小智侧异常映射成 OpenAI 风格的状态码。"""
+    if isinstance(exc, XiaozhiTimeoutError):
+        return _openai_error(504, str(exc), "timeout_error", "backend_timeout")
+    if isinstance(exc, XiaozhiBusyError):
+        return _openai_error(429, str(exc), "rate_limit_error", "device_busy")
+    if isinstance(exc, XiaozhiConnectionError):
+        return _openai_error(503, str(exc), "server_error", "backend_unavailable")
+    if isinstance(exc, XiaozhiError):
+        return _openai_error(502, str(exc), "server_error", "backend_error")
+    return _openai_error(500, f"网关内部错误: {exc}", "server_error", "internal_error")
+
+
+async def _read_audio_upload(
+    request: web.Request,
+) -> tuple[bytes, str, dict[str, str]]:
+    """接受 multipart（标准用法）或裸音频字节（curl 方便）。"""
+    content_type = (request.content_type or "").lower()
+    if content_type.startswith("multipart/form-data"):
+        try:
+            form = await request.post()
+        except Exception as exc:  # noqa: BLE001 - 上传解析失败就是 400
+            raise ValueError(f"解析上传内容失败: {exc}") from None
+        field = form.get("file")
+        if field is None:
+            raise ValueError("缺少 file 字段（上传音频文件）")
+        if hasattr(field, "file"):
+            data = field.file.read()
+            filename = getattr(field, "filename", "") or ""
+        else:
+            data = str(field).encode("utf-8")
+            filename = ""
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        fields = {
+            key: str(value)
+            for key, value in form.items()
+            if key != "file" and not hasattr(value, "file")
+        }
+        return data, filename, fields
+    return await request.read(), "", {}
+
+
+def _srt_timestamp(seconds: float) -> str:
+    total = max(0, int(seconds * 1000))
+    hours, rest = divmod(total, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _subtitle(text: str, duration: float, fmt: str) -> str:
+    start = 0.0
+    end = max(duration, 0.5)
+    if fmt == "srt":
+        return f"1\n{_srt_timestamp(start)} --> {_srt_timestamp(end)}\n{text}\n"
+    return (
+        "WEBVTT\n\n"
+        f"1\n{_srt_timestamp(start).replace(',', '.')} --> "
+        f"{_srt_timestamp(end).replace(',', '.')}\n{text}\n"
+    )
+
+
+async def handle_transcriptions(request: web.Request) -> web.Response:
+    """OpenAI ``/v1/audio/transcriptions``: audio file in, transcript out."""
+    settings: GatewaySettings = request.app[SETTINGS_KEY]
+    session: XiaozhiSession = request.app[SESSION_KEY]
+
+    try:
+        data, _filename, fields = await _read_audio_upload(request)
+    except ValueError as exc:
+        return _openai_error(400, str(exc))
+    if not data:
+        return _openai_error(400, "上传的音频为空")
+
+    response_format = str(fields.get("response_format") or "json").lower()
+    if response_format not in ("json", "text", "verbose_json", "srt", "vtt"):
+        return _openai_error(
+            400,
+            f"不支持的 response_format: {response_format}"
+            "（可选 json/text/verbose_json/srt/vtt）",
+        )
+
+    missing = _need_ffmpeg()
+    if missing is not None:
+        return missing
+
+    try:
+        packets = await to_opus_packets(
+            data,
+            sample_rate=session.input_sample_rate,
+            frame_duration=session.frame_duration,
+        )
+    except AudioError as exc:
+        return _openai_error(400, str(exc), "invalid_request_error", "invalid_audio")
+
+    duration = total_duration_ms(packets) / 1000.0
+    if duration > settings.max_asr_seconds:
+        return _openai_error(
+            400,
+            f"音频 {duration:.1f}s 超过上限 {settings.max_asr_seconds}s",
+            "invalid_request_error",
+            "audio_too_long",
+        )
+
+    try:
+        text = await session.transcribe(packets, speed=settings.asr_speed)
+    except (
+        XiaozhiTimeoutError,
+        XiaozhiBusyError,
+        XiaozhiConnectionError,
+        XiaozhiError,
+    ) as exc:
+        return _session_error(exc)
+
+    if response_format == "text":
+        return web.Response(text=text, content_type="text/plain", charset="utf-8")
+    if response_format in ("srt", "vtt"):
+        return web.Response(
+            text=_subtitle(text, duration, response_format),
+            content_type="text/plain",
+            charset="utf-8",
+        )
+    if response_format == "verbose_json":
+        payload = {
+            "task": "transcribe",
+            "language": "zh",
+            "duration": round(duration, 2),
+            "text": text,
+            "segments": [
+                {
+                    "id": 0,
+                    "seek": 0,
+                    "start": 0.0,
+                    "end": round(duration, 2),
+                    "text": text,
+                    "tokens": [],
+                    "temperature": 0.0,
+                    "avg_logprob": 0.0,
+                    "compression_ratio": 1.0,
+                    "no_speech_prob": 0.0,
+                }
+            ],
+        }
+        return web.json_response(payload, dumps=_JSON_DUMPS)
+    return web.json_response({"text": text}, dumps=_JSON_DUMPS)
+
+
+def _need_ffmpeg() -> web.Response | None:
+    if has_ffmpeg():
+        return None
+    return _openai_error(
+        503,
+        "服务器未安装 ffmpeg，无法处理音频。请安装后重启网关"
+        "（Debian/Ubuntu: apt install ffmpeg，Windows: 把 ffmpeg 加入 PATH）",
+        "server_error",
+        "ffmpeg_missing",
+    )
+
+
+_SPEECH_CONTENT_TYPES = {
+    "mp3": "audio/mpeg",
+    "opus": "audio/ogg",
+    "ogg": "audio/ogg",
+    "aac": "audio/aac",
+    "m4a": "audio/aac",
+    "flac": "audio/flac",
+    "wav": "audio/wav",
+    "pcm": "application/octet-stream",
+}
+
+
+async def handle_speech(request: web.Request) -> web.Response:
+    """OpenAI ``/v1/audio/speech``: text in, spoken audio out."""
+    settings: GatewaySettings = request.app[SETTINGS_KEY]
+    session: XiaozhiSession = request.app[SESSION_KEY]
+
+    missing = _need_ffmpeg()
+    if missing is not None:
+        return missing
+
+    try:
+        body = await _read_json(request)
+    except ValueError as exc:
+        return _openai_error(400, str(exc))
+
+    text = body.get("input")
+    if not isinstance(text, str) or not text.strip():
+        return _openai_error(400, "input 必须是非空字符串")
+    text = text.strip()
+    if len(text) > settings.max_tts_chars:
+        return _openai_error(
+            400,
+            f"朗读文本 {len(text)} 字超过上限 {settings.max_tts_chars} 字",
+            "invalid_request_error",
+            "input_too_long",
+        )
+
+    fmt = str(body.get("response_format") or settings.tts_format).lower()
+    if fmt not in _SPEECH_CONTENT_TYPES:
+        return _openai_error(
+            400,
+            f"不支持的 response_format: {fmt}（可选 "
+            + "/".join(_SPEECH_CONTENT_TYPES)
+            + "）",
+        )
+
+    try:
+        packets, sample_rate = await session.speak(text)
+        audio = await opus_to_format(packets, sample_rate=sample_rate, fmt=fmt)
+    except AudioError as exc:
+        return _openai_error(502, str(exc), "server_error", "audio_convert_failed")
+    except (
+        XiaozhiTimeoutError,
+        XiaozhiBusyError,
+        XiaozhiConnectionError,
+        XiaozhiError,
+    ) as exc:
+        return _session_error(exc)
+
+    return web.Response(
+        body=audio,
+        headers={
+            "Content-Type": _SPEECH_CONTENT_TYPES[fmt],
+            "Content-Disposition": f'inline; filename="speech.{fmt}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+async def handle_unsupported(request: web.Request) -> web.Response:
+    """明确告知做不到的端点，避免客户端拿到裸 404。"""
+    path = request.path.rstrip("/")
+    if path.endswith("/embeddings"):
+        message = (
+            "小智免费后台不提供向量化能力，/v1/embeddings 无法实现。"
+            "如需 RAG，请另接一个本地或第三方 embedding 服务"
+        )
+        return _openai_error(501, message, "server_error", "not_implemented")
+    if path.endswith("/translations"):
+        message = (
+            "小智后台只做语音转写，不做翻译。/v1/audio/translations 未实现，"
+            "请改用 /v1/audio/transcriptions 后自行翻译"
+        )
+        return _openai_error(501, message, "server_error", "not_implemented")
+    return _openai_error(404, f"未知接口: {request.path}", "invalid_request_error")
 
 
 async def handle_health(request: web.Request) -> web.Response:
@@ -477,13 +738,24 @@ async def handle_index(request: web.Request) -> web.Response:
             "name": "xiaozhi-openai-gateway",
             "base_url": f"http://{settings.host}:{settings.port}/v1",
             "model": settings.model_name,
+            "models": settings.model_names,
             "endpoints": [
                 "/v1/models",
                 "/v1/chat/completions",
                 "/v1/completions",
+                "/v1/audio/transcriptions",
+                "/v1/audio/speech",
                 "/health",
             ],
-            "note": "小智免费后台的 OpenAI 兼容文本接口（不支持图像/音频/工具调用）",
+            "capabilities": {
+                "chat": True,
+                "stream": True,
+                "transcription": has_ffmpeg(),
+                "speech": has_ffmpeg(),
+                "embeddings": False,
+                "vision": False,
+            },
+            "note": "小智免费后台的 OpenAI 兼容接口：文本对话 + 语音识别 + 语音合成",
         },
         dumps=_JSON_DUMPS,
     )
@@ -495,7 +767,9 @@ async def options_handler(request: web.Request) -> web.Response:
 
 def create_app(settings: GatewaySettings, session: XiaozhiSession) -> web.Application:
     app = web.Application(
-        middlewares=[cors_middleware, error_middleware, auth_middleware]
+        middlewares=[cors_middleware, error_middleware, auth_middleware],
+        # 默认 1MB 会让所有音频上传直接 413
+        client_max_size=settings.max_upload_mb * 1024 * 1024,
     )
     app[SETTINGS_KEY] = settings
     app[SESSION_KEY] = session
@@ -504,5 +778,9 @@ def create_app(settings: GatewaySettings, session: XiaozhiSession) -> web.Applic
     app.router.add_get("/v1/models", handle_models)
     app.router.add_post("/v1/chat/completions", handle_chat_completions)
     app.router.add_post("/v1/completions", handle_completions)
+    app.router.add_post("/v1/audio/transcriptions", handle_transcriptions)
+    app.router.add_post("/v1/audio/speech", handle_speech)
+    app.router.add_post("/v1/embeddings", handle_unsupported)
+    app.router.add_post("/v1/audio/translations", handle_unsupported)
     app.router.add_route("OPTIONS", "/{tail:.*}", options_handler)
     return app

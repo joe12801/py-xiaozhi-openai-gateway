@@ -14,6 +14,7 @@ if __package__ in (None, ""):  # allow ``python openai_gateway/__main__.py``
 
 from aiohttp import web  # noqa: E402
 
+from openai_gateway.audio import has_ffmpeg  # noqa: E402
 from openai_gateway.device import (  # noqa: E402
     BindingError,
     ensure_activated,
@@ -60,6 +61,13 @@ def _settings_from_args(args: argparse.Namespace) -> GatewaySettings:
         "queue_timeout",
         "max_history_chars",
         "prompt_mode",
+        "asr_timeout",
+        "asr_speed",
+        "max_asr_seconds",
+        "max_upload_mb",
+        "max_tts_chars",
+        "tts_format",
+        "model_aliases",
         "verbose",
     ):
         value = getattr(args, attr, None)
@@ -130,6 +138,7 @@ async def _cmd_serve(args: argparse.Namespace) -> int:
         tool_timeout=settings.tool_timeout,
         connect_timeout=settings.connect_timeout,
         queue_timeout=settings.queue_timeout,
+        asr_timeout=settings.asr_timeout,
         model_name=settings.model_name,
         prompt_mode=settings.prompt_mode,
     )
@@ -150,9 +159,13 @@ async def _cmd_serve(args: argparse.Namespace) -> int:
     _safe_print("")
     _safe_print("小智 OpenAI 兼容网关已启动")
     _safe_print(f"  Base URL : {base_url}")
-    _safe_print(f"  Model    : {settings.model_name}")
+    _safe_print(f"  Models   : {', '.join(settings.model_names)}")
     _safe_print(f"  API Key  : {settings.api_key or '（未设置，任何密钥均可）'}")
     _safe_print(f"  Device   : {status.get('device_id')}")
+    if has_ffmpeg():
+        _safe_print(f"  语音接口 : 已启用（默认输出 {settings.tts_format}）")
+    else:
+        _safe_print("  语音接口 : 不可用——未找到 ffmpeg，请先安装")
     _safe_print("")
     _safe_print("调用示例：")
     _safe_print(
@@ -190,7 +203,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", help="监听地址（默认 127.0.0.1）")
     p_serve.add_argument("--port", type=int, help="监听端口（默认 8000）")
     p_serve.add_argument("--api-key", help="访问密钥；不设置则不校验")
-    p_serve.add_argument("--model", dest="model_name", help="对外暴露的模型名")
+    p_serve.add_argument("--model", dest="model_name", help="对外暴露的主模型名")
+    p_serve.add_argument(
+        "--model-alias",
+        dest="model_aliases",
+        help="额外模型别名，逗号分隔；它们和主模型名一样路由到当前绑定模型",
+    )
+    p_serve.add_argument(
+        "--asr-timeout", type=float, help="语音识别等待结果的最长时间（秒）"
+    )
+    p_serve.add_argument(
+        "--asr-speed",
+        type=float,
+        help="音频推送倍速（1=按播放速度，2=两倍速推，上限 8）",
+    )
+    p_serve.add_argument(
+        "--max-asr-seconds", type=int, help="单次识别允许的最长音频时长（秒）"
+    )
+    p_serve.add_argument("--max-upload-mb", type=int, help="音频上传大小上限（MB）")
+    p_serve.add_argument(
+        "--tts-format",
+        choices=["mp3", "opus", "aac", "flac", "wav", "pcm"],
+        help="语音合成默认输出格式",
+    )
+    p_serve.add_argument("--max-tts-chars", type=int, help="单次朗读的字数上限")
     p_serve.add_argument(
         "--timeout", dest="request_timeout", type=float, help="单轮回复总超时（秒）"
     )

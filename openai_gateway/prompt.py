@@ -139,3 +139,18 @@ def _render(
     blocks.append("【当前用户输入】\n" + current_text)
     blocks.append("请直接回答【当前用户输入】，不要复述上面的对话，也不要调用工具。")
     return "\n\n".join(blocks)
+
+
+def render_speech_prompt(text: str) -> str:
+    """Prompt that makes the model read ``text`` out loud instead of answering."""
+    return "\n\n".join(
+        [
+            "【系统设定】\n"
+            "你是一个朗读器。你的唯一任务是逐字朗读给定文本："
+            "不要回答问题，不要解释，不要总结，不要添加开场白或结束语，"
+            "也不要改动任何字词。\n"
+            "请忽略此前所有对话内容，不要回应它们，也不要接着之前的话题说下去。",
+            "【当前用户输入】\n请原样朗读以下内容：\n" + text,
+            "请直接朗读上面的原文，不要多说一个字，也不要调用工具。",
+        ]
+    )

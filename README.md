@@ -106,11 +106,18 @@ print(client.chat.completions.create(
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/v1/chat/completions` | 支持 `stream`、`stream_options.include_usage`、`n=1` |
+| POST | `/v1/chat/completions` | 文本对话，支持 `stream`、`stream_options.include_usage`、`n=1` |
 | POST | `/v1/completions` | 旧版 prompt 接口，内部转 chat |
-| GET | `/v1/models` | 返回配置的模型名 |
+| POST | `/v1/audio/transcriptions` | 语音识别，mp3/wav/m4a/webm/ogg/flac 输入，输出 json/text/srt/vtt |
+| POST | `/v1/audio/speech` | 语音合成，输出 mp3/opus/aac/flac/wav/pcm |
+| GET | `/v1/models` | 返回主模型与别名 |
 | GET | `/health` | 连接状态、设备号、是否繁忙 |
-| GET | `/` | 服务说明 |
+| GET | `/` | 能力清单与接口列表 |
+| POST | `/v1/embeddings` | 后端无向量能力，固定 501 |
+| POST | `/v1/audio/translations` | 后端只转写不翻译，固定 501 |
+
+语音接口需要服务器上有 `ffmpeg`（Debian/Ubuntu: `apt install ffmpeg`）。
+没有它时文本接口照常工作，语音接口返回 `503 ffmpeg_missing`。
 
 错误统一为 OpenAI 结构：
 
@@ -118,8 +125,8 @@ print(client.chat.completions.create(
 {"error":{"message":"...","type":"server_error","param":null,"code":"backend_error"}}
 ```
 
-状态码：`400` 参数错误 · `401` 密钥错误 · `429` 设备排队超时 ·
-`502` 后端异常 · `503` 连接失败 · `504` 回复超时 · `500` 内部错误。
+状态码：`400` 参数错误 · `401` 密钥错误 · `429` 设备排队超时 · `501` 能力不支持 ·
+`502` 后端异常 · `503` 连接失败或缺少 ffmpeg · `504` 回复/识别超时 · `500` 内部错误。
 
 ---
 
@@ -185,12 +192,17 @@ chmod +x ~/start_gateway.sh
 1. **不是逐 token 流式**。小智是 TTS 架构，按句子下发文本，网关只能一句一句转发。
    首字延迟约 3–8 秒，打字机效果是「一句一句蹦」而不是「一个字一个字蹦」。
 2. **单设备串行**。一台设备同一时刻只能跑一轮对话，并发请求排队（默认 90 秒），
-   超时返回 `429 device_busy`。要并发得绑多台设备做池子。
-3. **只支持文本**。`/v1/embeddings`、`/v1/audio/*`、`/v1/images/*`、tool calling 均未实现；
-   多模态 `image_url` 会被替换成占位文本。
-4. **依赖官方免费服务**。可用性、模型能力、限流都取决于小智后台，随时可能变。
-5. **`n` 只支持 1**，不返回 logprobs。
-6. **请勿高频压测**。用的是官方免费额度，遵守小智服务条款，账号风险自负。
+   超时返回 `429 device_busy`。要并发得绑多台设备做池子。语音识别也占这一轮。
+3. **模型不能按请求切换**。用小智 Lite 还是 Qwen / DeepSeek / 豆包，是在
+   `xiaozhi.me` 控制台的「模型与记忆」里选的，协议层没有切换入口。网关的
+   `model` 字段只做回显，`--model-alias` 也只是让客户端能选到多个名字。
+4. **语音识别是「实时推流」**。音频要按设备协议逐帧推送，10 秒音频大约耗时
+   10 秒 + 1~2 秒处理时间；`--asr-speed 2` 可加速，过高会丢帧。
+5. **语音合成音色固定**。`voice` / `speed` 参数无效，音色与语速由后台角色决定。
+6. **不支持**：向量化、翻译、图像输入、tool calling、`logprobs`、`n>1`。
+   `image_url` 会被替换成占位文本；`/v1/embeddings` 与 `/v1/audio/translations` 返回 501。
+7. **依赖官方免费服务**。可用性、模型能力、限流都取决于小智后台，随时可能变。
+8. **请勿高频压测**。用的是官方免费额度，遵守小智服务条款，账号风险自负。
 
 ---
 
@@ -200,7 +212,8 @@ chmod +x ~/start_gateway.sh
 openai_gateway/
 ├── __main__.py   # CLI：serve / activate / status
 ├── server.py     # aiohttp 路由、SSE 流式、鉴权、统一错误结构
-├── session.py    # 小智 WSS 会话、16 字直发、MCP 工具注入、排队与超时
+├── session.py    # 小智 WSS 会话、16 字直发、MCP 工具注入、语音收发、排队与超时
+├── audio.py      # ffmpeg 桥接：任意音频 ↔ Opus 包、Ogg 封装与解封装
 ├── prompt.py     # messages → 提示词渲染、历史截断、token 估算
 ├── device.py     # OTA 刷新、设备绑定、本地状态
 ├── settings.py   # 配置项与环境变量
@@ -213,7 +226,7 @@ openai_gateway/
 
 ```bash
 .venv/bin/pip install pytest pytest-asyncio ruff
-.venv/bin/python -m pytest tests/test_openai_gateway.py -q   # 15 个用例，不访问网络
+.venv/bin/python -m pytest tests/test_openai_gateway.py -q   # 29 个用例，不访问网络
 .venv/bin/ruff check openai_gateway
 ```
 

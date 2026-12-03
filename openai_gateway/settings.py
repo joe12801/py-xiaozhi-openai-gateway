@@ -52,6 +52,13 @@ class GatewaySettings:
     max_history_chars: int = 12000
     include_history: bool = True
     prompt_mode: str = "auto"
+    asr_timeout: float = 90.0
+    asr_speed: float = 1.0
+    max_asr_seconds: int = 180
+    max_upload_mb: int = 25
+    max_tts_chars: int = 1200
+    tts_format: str = "mp3"
+    model_aliases: str = ""
     verbose: bool = False
 
     @classmethod
@@ -72,6 +79,13 @@ class GatewaySettings:
             include_history=_env_str("XIAOZHI_OPENAI_INCLUDE_HISTORY", "1")
             not in ("0", "false", "False"),
             prompt_mode=_env_str("XIAOZHI_OPENAI_PROMPT_MODE", "auto") or "auto",
+            asr_timeout=_env_float("XIAOZHI_OPENAI_ASR_TIMEOUT", 90.0),
+            asr_speed=_env_float("XIAOZHI_OPENAI_ASR_SPEED", 1.0),
+            max_asr_seconds=_env_int("XIAOZHI_OPENAI_MAX_ASR_SECONDS", 180),
+            max_upload_mb=_env_int("XIAOZHI_OPENAI_MAX_UPLOAD_MB", 25),
+            max_tts_chars=_env_int("XIAOZHI_OPENAI_TTS_MAX_CHARS", 1200),
+            tts_format=_env_str("XIAOZHI_OPENAI_TTS_FORMAT", "mp3") or "mp3",
+            model_aliases=_env_str("XIAOZHI_OPENAI_MODEL_ALIASES", "") or "",
             verbose=_env_str("XIAOZHI_OPENAI_VERBOSE", "0") in ("1", "true", "True"),
         )
 
@@ -84,3 +98,34 @@ class GatewaySettings:
             raise ValueError("历史字符预算过小（至少 200）")
         if self.prompt_mode not in ("auto", "mcp", "direct"):
             raise ValueError("prompt_mode 只能是 auto / mcp / direct")
+        if self.asr_timeout <= 0:
+            raise ValueError("语音识别超时必须大于 0")
+        if not (0 < self.asr_speed <= 8):
+            raise ValueError("asr_speed 取值范围 (0, 8]")
+        if self.max_upload_mb < 1:
+            raise ValueError("上传大小上限至少 1MB")
+        if self.max_asr_seconds < 1:
+            raise ValueError("识别时长上限至少 1 秒")
+        if self.max_tts_chars < 1:
+            raise ValueError("朗读字数上限至少 1")
+        if self.tts_format not in (
+            "mp3",
+            "opus",
+            "ogg",
+            "aac",
+            "m4a",
+            "flac",
+            "wav",
+            "pcm",
+        ):
+            raise ValueError("tts_format 只能是 mp3/opus/aac/flac/wav/pcm")
+
+    @property
+    def model_names(self) -> list[str]:
+        """Model ids advertised by ``/v1/models`` (primary first)."""
+        names = [self.model_name]
+        for raw in self.model_aliases.split(","):
+            alias = raw.strip()
+            if alias and alias not in names:
+                names.append(alias)
+        return names

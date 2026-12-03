@@ -21,12 +21,41 @@ from src.logging import get_logger
 from src.protocols.websocket_protocol import WebsocketProtocol
 from src.utils.config_manager import ConfigManager
 
-from .prompt import RenderedPrompt
+from .audio import packet_duration_ms
+from .prompt import RenderedPrompt, render_speech_prompt
 
 logger = get_logger()
 
 _CLOSED = object()
 _EMOJI_ONLY = re.compile(r"^[^\w\u4e00-\u9fff]+$")
+_NON_WORD = re.compile(r"[\s\W_]+", re.UNICODE)
+
+
+def _normalize_text(text: str) -> str:
+    """去掉标点与空白，只留下可用于比对的正文字符。"""
+    return _NON_WORD.sub("", text)
+
+
+def _matching_segments(
+    segments: list[tuple[str, list[bytes]]], target: str
+) -> list[tuple[str, list[bytes]]]:
+    """保留与目标文本互为子串的句子。
+
+    小智后端按设备保留上下文，模型有时会先补一句自己的话再朗读，这里把
+    不属于目标文本的句子（以及它们的音频）丢掉。
+    """
+    wanted = _normalize_text(target)
+    if not wanted:
+        return []
+    chosen: list[tuple[str, list[bytes]]] = []
+    for sentence, frames in segments:
+        normalized = _normalize_text(sentence)
+        if not normalized or not frames:
+            continue
+        if normalized in wanted or wanted in normalized:
+            chosen.append((sentence, frames))
+    return chosen
+
 
 TOOL_NAME = "get_user_message"
 DEFAULT_TRIGGER = "读取用户消息"
@@ -59,7 +88,7 @@ class XiaozhiBusyError(XiaozhiError):
 
 
 class XiaozhiSession:
-    """Serialized text chat over one device WebSocket connection."""
+    """Serialized text chat and speech over one device WebSocket connection."""
 
     def __init__(
         self,
@@ -70,6 +99,7 @@ class XiaozhiSession:
         tool_timeout: float = 25.0,
         connect_timeout: float = 15.0,
         queue_timeout: float = 90.0,
+        asr_timeout: float = 90.0,
         model_name: str = "xiaozhi",
         prompt_mode: str = "auto",
         trigger: str = DEFAULT_TRIGGER,
@@ -80,14 +110,17 @@ class XiaozhiSession:
         self._tool_timeout = tool_timeout
         self._connect_timeout = connect_timeout
         self._queue_timeout = queue_timeout
+        self._asr_timeout = asr_timeout
         self._model_name = model_name
         self._prompt_mode = prompt_mode
         self._trigger = trigger
 
+        self._audio_config = AudioConfig.from_config(config)
         self._protocol = WebsocketProtocol(
-            config=config, audio_config=AudioConfig.from_config(config)
+            config=config, audio_config=self._audio_config
         )
         self._protocol.on_incoming_json(self._on_json)
+        self._protocol.on_incoming_audio(self._on_audio)
         self._protocol.on_audio_channel_closed(self._on_closed)
 
         self._queue: asyncio.Queue = asyncio.Queue()
@@ -98,6 +131,10 @@ class XiaozhiSession:
 
         self._pending_prompt = ""
         self._tool_called = False
+
+        # 语音合成时按句收集音频：[(句子文本, [opus 帧...]), ...]
+        self._tts_segments: list[list] | None = None
+        self._tts_sample_rate = 24000
 
     # ------------------------------------------------------------------ state
 
@@ -112,6 +149,15 @@ class XiaozhiSession:
     def session_id(self) -> str:
         return getattr(self._protocol, "session_id", "") or ""
 
+    @property
+    def frame_duration(self) -> int:
+        """Opus frame length the device declared during the handshake."""
+        return int(getattr(self._audio_config, "FRAME_DURATION", 20) or 20)
+
+    @property
+    def input_sample_rate(self) -> int:
+        return int(getattr(self._audio_config, "INPUT_SAMPLE_RATE", 16000) or 16000)
+
     def _on_json(self, data: dict) -> None:
         # MCP handshakes must be answered even while no turn is running,
         # otherwise the server never learns our tool list.
@@ -120,6 +166,11 @@ class XiaozhiSession:
             self._ensure_mcp_worker()
             return
         self._queue.put_nowait(data)
+
+    def _on_audio(self, data: bytes) -> None:
+        # 语音合成期间，把音频帧挂到当前句子下，便于按句筛选。
+        if self._tts_segments and data:
+            self._tts_segments[-1][1].append(data)
 
     def _ensure_mcp_worker(self) -> None:
         if self._mcp_task is None or self._mcp_task.done():
@@ -236,6 +287,8 @@ class XiaozhiSession:
     async def _run_turn(self, text: str, *, use_tools: bool) -> AsyncIterator[str]:
         self._pending_prompt = text
         self._tool_called = False
+        if self._tts_segments is not None:
+            self._tts_segments.clear()
 
         if not await self._protocol.send_start_listening(ListeningMode.MANUAL):
             raise XiaozhiConnectionError("发送 listen/start 失败")
@@ -302,6 +355,11 @@ class XiaozhiSession:
                     continue
 
                 state = message.get("state")
+                if state == "start":
+                    rate = message.get("sample_rate")
+                    if isinstance(rate, int) and rate > 0:
+                        self._tts_sample_rate = rate
+                    continue
                 if state == "sentence_start":
                     if waiting_tool:
                         # Pre-tool chatter ("let me check...") is not the answer.
@@ -309,6 +367,8 @@ class XiaozhiSession:
                     sentence = str(message.get("text") or "")
                     if sentence:
                         first_chunk = False
+                        if self._tts_segments is not None:
+                            self._tts_segments.append([sentence, []])
                         yield sentence
                 elif state == "stop":
                     finished = True
@@ -326,6 +386,119 @@ class XiaozhiSession:
             await self._protocol.send_abort_speaking(AbortReason.USER_INTERRUPTION)
         except Exception:
             pass
+
+    # ----------------------------------------------------------------- speech
+
+    async def transcribe(self, packets: list[bytes], *, speed: float = 1.0) -> str:
+        """Stream Opus packets as microphone input and return the transcript.
+
+        The device protocol has no "transcribe only" verb: audio is pushed as a
+        normal listening session and the server replies with ``stt`` before it
+        starts generating a spoken answer. We therefore abort right after the
+        transcript arrives, so no tokens are spent on a reply we discard.
+        """
+        if not packets:
+            raise XiaozhiError("音频为空，无法识别")
+
+        try:
+            await asyncio.wait_for(
+                self._turn_lock.acquire(), timeout=self._queue_timeout
+            )
+        except asyncio.TimeoutError:
+            raise XiaozhiBusyError("设备正忙，排队超时，请稍后重试") from None
+
+        loop = asyncio.get_running_loop()
+        finished = False
+        try:
+            await self.connect()
+            self._drain()
+
+            if not await self._protocol.send_start_listening(ListeningMode.MANUAL):
+                raise XiaozhiConnectionError("发送 listen/start 失败")
+
+            budget = await self._stream_audio(packets, speed=speed)
+            if not await self._protocol.send_stop_listening():
+                raise XiaozhiConnectionError("发送 listen/stop 失败")
+
+            deadline = loop.time() + self._asr_timeout
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise XiaozhiTimeoutError(f"语音识别超时（音频 {budget:.1f}s）")
+                try:
+                    message = await asyncio.wait_for(
+                        self._queue.get(), timeout=remaining
+                    )
+                except asyncio.TimeoutError:
+                    raise XiaozhiTimeoutError(
+                        f"语音识别超时（音频 {budget:.1f}s）"
+                    ) from None
+
+                msg_type = message.get("type")
+                if msg_type == "stt":
+                    finished = True
+                    return str(message.get("text") or "").strip()
+                if msg_type == "__closed":
+                    raise XiaozhiConnectionError("小智连接在识别完成前断开")
+                if msg_type == "error":
+                    detail = message.get("message") or message.get("text") or message
+                    raise XiaozhiError(f"小智返回错误: {detail}")
+                if msg_type == "alert":
+                    detail = message.get("message") or "服务端告警"
+                    raise XiaozhiError(f"小智服务端提示: {detail}")
+        finally:
+            if not finished:
+                asyncio.create_task(self._safe_abort())
+            self._turn_lock.release()
+
+    async def _stream_audio(self, packets: list[bytes], *, speed: float = 1.0) -> float:
+        """Push packets at roughly playback speed; returns sent duration."""
+        pace = 1.0 if speed <= 0 else speed
+        sent_ms = 0.0
+        for packet in packets:
+            if not await self._protocol.send_audio(packet):
+                raise XiaozhiConnectionError("发送音频失败，连接可能已断开")
+            duration_ms = packet_duration_ms(packet)
+            sent_ms += duration_ms
+            if duration_ms > 0:
+                await asyncio.sleep(duration_ms / 1000.0 / pace)
+        return sent_ms / 1000.0
+
+    async def speak(self, text: str) -> tuple[list[bytes], int]:
+        """Read ``text`` aloud and return the captured Opus packets.
+
+        The free backend has no TTS endpoint, so we ask the model to read the
+        text verbatim and capture whatever audio the server synthesises. The
+        backend keeps per-device conversation memory, so the model sometimes
+        adds a sentence of its own; audio is therefore captured per sentence
+        and only the sentences matching ``text`` are kept.
+        """
+        if not text.strip():
+            raise XiaozhiError("朗读内容为空")
+
+        prompt = RenderedPrompt(
+            full=render_speech_prompt(text),
+            direct="",  # force the tool path so the model never "answers"
+            last_user=text,
+        )
+        self._tts_segments = []
+        try:
+            async for _ in self.chat_stream(prompt):
+                pass
+            segments = [
+                (str(sentence or ""), list(frames))
+                for sentence, frames in (self._tts_segments or [])
+            ]
+        finally:
+            self._tts_segments = None
+
+        selected = _matching_segments(segments, text)
+        packets = [packet for _, frames in selected for packet in frames]
+        if not packets:
+            packets = [packet for _, frames in segments for packet in frames]
+        if not packets:
+            raise XiaozhiError("小智没有返回音频，请重试")
+        return packets, self._tts_sample_rate
 
     # ------------------------------------------------------------------- MCP
 
