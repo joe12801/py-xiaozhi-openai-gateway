@@ -65,7 +65,7 @@ def test_plain_text_has_no_media():
 async def test_expand_requires_vision_backend():
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": PNG_URI}]}]
     with pytest.raises(VisionNotConfigured):
-        await expand_messages(messages, _settings())
+        await expand_messages(messages, _settings(vision_model=""))
 
 
 @pytest.mark.asyncio
@@ -84,7 +84,7 @@ async def test_expand_replaces_image_with_description(monkeypatch):
             ],
         },
     ]
-    resolved = await expand_messages(messages, _settings(vision_model="glm-4v-flash"))
+    resolved = await expand_messages(messages, _settings(vision_model="deepseek-v4.1-flash"))
     assert resolved[0] == messages[0]
     parts = resolved[1]["content"]
     assert parts[0]["text"] == "这是什么"
@@ -107,7 +107,7 @@ async def test_expand_video_uses_frames(monkeypatch):
     messages = [
         {"role": "user", "content": [{"type": "video_url", "video_url": {"url": PNG_URI}}]}
     ]
-    resolved = await expand_messages(messages, _settings(vision_model="glm-4v-flash"))
+    resolved = await expand_messages(messages, _settings(vision_model="deepseek-v4.1-flash"))
     text = resolved[0]["content"][0]["text"]
     assert "第 0 秒" in text and "第 4 秒" in text
 
@@ -132,7 +132,7 @@ async def test_expand_partial_failure_keeps_other_results(monkeypatch):
             ],
         }
     ]
-    resolved = await expand_messages(messages, _settings(vision_model="glm-4v-flash"))
+    resolved = await expand_messages(messages, _settings(vision_model="deepseek-v4.1-flash"))
     texts = [p["text"] for p in resolved[0]["content"]]
     assert any("解析失败" in t for t in texts)
     assert any("正常描述" in t for t in texts)
@@ -161,7 +161,7 @@ class _EchoSession:
 async def test_chat_with_image_reports_missing_backend():
     from aiohttp.test_utils import TestClient, TestServer
 
-    app = create_app(_settings(), _EchoSession())
+    app = create_app(_settings(vision_model=""), _EchoSession())
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
@@ -190,7 +190,7 @@ async def test_chat_with_image_reaches_device(monkeypatch):
 
     monkeypatch.setattr(vision, "_describe", fake_describe)
     session = _EchoSession()
-    app = create_app(_settings(vision_model="glm-4v-flash"), session)
+    app = create_app(_settings(vision_model="deepseek-v4.1-flash"), session)
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
@@ -223,7 +223,7 @@ def test_tidy_ocr_strips_fences_and_quotes():
 async def test_ocr_without_backend_is_actionable():
     from aiohttp.test_utils import TestClient, TestServer
 
-    app = create_app(_settings(), _EchoSession())
+    app = create_app(_settings(vision_model=""), _EchoSession())
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
@@ -254,7 +254,7 @@ async def test_ocr_returns_text_without_touching_device(monkeypatch):
 
     monkeypatch.setattr(vision, "_describe", fake_describe)
     session = _EchoSession()
-    app = create_app(_settings(vision_model="glm-4v-flash"), session)
+    app = create_app(_settings(vision_model="deepseek-v4.1-flash"), session)
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
@@ -284,7 +284,7 @@ async def test_ocr_accepts_custom_prompt(monkeypatch):
         return "1+1=2"
 
     monkeypatch.setattr(vision, "_describe", fake_describe)
-    app = create_app(_settings(vision_model="glm-4v-flash"), _EchoSession())
+    app = create_app(_settings(vision_model="deepseek-v4.1-flash"), _EchoSession())
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
@@ -302,7 +302,7 @@ async def test_ocr_accepts_custom_prompt(monkeypatch):
 async def test_ocr_rejects_empty_upload():
     from aiohttp.test_utils import TestClient, TestServer
 
-    app = create_app(_settings(vision_model="glm-4v-flash"), _EchoSession())
+    app = create_app(_settings(vision_model="deepseek-v4.1-flash"), _EchoSession())
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
@@ -340,7 +340,7 @@ async def test_ocr_skips_blank_sheet(monkeypatch):
     monkeypatch.setattr(vision, "_describe", fake_describe)
     monkeypatch.setattr(vision, "ink_coverage", lambda data: 0.0001)
 
-    settings = _settings(vision_model="glm-4v-flash")
+    settings = _settings(vision_model="deepseek-v4.1-flash")
     assert await vision.recognize_text(PNG_BYTES, settings) == ""
     # 关键：空白图根本不该问模型，否则它会编出一整页内容
     assert calls["describe"] == 0
@@ -354,7 +354,7 @@ async def test_ocr_runs_when_ink_present(monkeypatch):
     monkeypatch.setattr(vision, "_describe", fake_describe)
     monkeypatch.setattr(vision, "ink_coverage", lambda data: 0.03)
 
-    settings = _settings(vision_model="glm-4v-flash")
+    settings = _settings(vision_model="deepseek-v4.1-flash")
     assert await vision.recognize_text(PNG_BYTES, settings) == "你好"
 
 
@@ -368,7 +368,7 @@ async def test_ocr_skips_guard_when_coverage_unknown(monkeypatch):
     monkeypatch.setattr(vision, "_describe", fake_describe)
     monkeypatch.setattr(vision, "ink_coverage", lambda data: None)
 
-    settings = _settings(vision_model="glm-4v-flash")
+    settings = _settings(vision_model="deepseek-v4.1-flash")
     assert await vision.recognize_text(PNG_BYTES, settings) == "正常识别"
 
 

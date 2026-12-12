@@ -145,22 +145,26 @@ print(client.chat.completions.create(
 
 ### 开启方式
 
-任意 OpenAI 兼容的视觉端点都行，常用的两个：
+默认后端是 `deepseek-v4.1-flash`（OpenAI 兼容中转站，支持图片输入，1M 上下文），
+**只需要给一个 Key**，地址和模型名都有默认值：
 
 ```bash
-# 智谱 glm-4v-flash（免费额度，日常够用）
-export XIAOZHI_OPENAI_VISION_BASE_URL=https://open.bigmodel.cn/api/paas/v4
 export XIAOZHI_OPENAI_VISION_API_KEY=你的key
-export XIAOZHI_OPENAI_VISION_MODEL=glm-4v-flash
-
-# deepseek-v4.1-flash（1M 上下文，读图、读字更稳）
-export XIAOZHI_OPENAI_VISION_BASE_URL=https://quick.994938.xyz/v1
-export XIAOZHI_OPENAI_VISION_API_KEY=你的key
-export XIAOZHI_OPENAI_VISION_MODEL=deepseek-v4.1-flash
 ```
 
-`BASE_URL` 要写到 `/v1`，网关自己在后面拼 `/chat/completions`。换模型只改这三个
-环境变量再重启进程，代码一行都不用动；完整变量清单见仓库根目录的 `.env.example`。
+换别的视觉模型时，三个变量一起改：
+
+```bash
+export XIAOZHI_OPENAI_VISION_BASE_URL=https://你的中转站/v1
+export XIAOZHI_OPENAI_VISION_MODEL=你的视觉模型名
+export XIAOZHI_OPENAI_VISION_API_KEY=你的key
+```
+
+`BASE_URL` 要写到 `/v1`，网关自己在后面拼 `/chat/completions`；换模型只改这三个
+环境变量再重启进程，代码一行都不用动。完整变量清单见仓库根目录的 `.env.example`。
+
+Key 只从环境变量或 `--vision-api-key` 读，不写进仓库；缺 Key 时启动横幅会提示
+「未设置 API Key」，带图请求返回 `401` 并说明原因。
 
 ### 手写/OCR 通道
 
@@ -181,12 +185,11 @@ curl -X POST http://127.0.0.1:8000/v1/ocr \
 也可以用命令行参数：
 
 ```bash
-xiaozhi-openai serve --vision-model deepseek-v4.1-flash \
-    --vision-base-url https://quick.994938.xyz/v1 --vision-api-key 你的key
+xiaozhi-openai serve --vision-api-key 你的key
 ```
 
 换成 OpenAI / 通义 / 硅基流动只需改 `BASE_URL` 与 `MODEL`，接口形状一致。
-**`VISION_MODEL` 为空时该能力关闭**，带图请求会返回 `400 vision_not_configured` 并说明怎么配。
+**`VISION_MODEL` 传空字符串时该能力关闭**，带图请求会返回 `400 vision_not_configured` 并说明怎么配。
 
 ### 用法
 
@@ -201,7 +204,9 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 ```
 
 视频用 `video_url`（mp4/mov/webm 等），网关用 `ffmpeg` 按时间均匀抽帧，
-默认 4 帧，逐帧描述后带时间戳合并：
+默认 4 帧，逐帧描述后带时间戳合并。抽出来的帧走**同一个**视觉模型
+（默认 `deepseek-v4.1-flash`），不调用小智官方的 `vision/explain` 接口——
+那个接口只回一个 `uuid` 加一句 "please call image_to_text"，工具在平台侧。
 
 ```bash
 {"type":"video_url","video_url":{"url":"https://example.com/clip.mp4"}}
@@ -209,9 +214,9 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `XIAOZHI_OPENAI_VISION_MODEL` | 空（关闭） | 视觉模型名 |
-| `XIAOZHI_OPENAI_VISION_BASE_URL` | 智谱 v4 | OpenAI 兼容基址 |
-| `XIAOZHI_OPENAI_VISION_API_KEY` | 空 | 视觉模型 key |
+| `XIAOZHI_OPENAI_VISION_MODEL` | `deepseek-v4.1-flash` | 视觉模型名，设空则关闭 |
+| `XIAOZHI_OPENAI_VISION_BASE_URL` | `https://quick.994938.xyz/v1` | OpenAI 兼容基址（写到 `/v1`） |
+| `XIAOZHI_OPENAI_VISION_API_KEY` | 空 | 视觉模型 key，必填 |
 | `XIAOZHI_OPENAI_VISION_MAX_FRAMES` | 4 | 视频抽帧数（1-16） |
 | `XIAOZHI_OPENAI_VISION_MAX_MB` | 12 | 单张图/单个视频大小上限 |
 | `XIAOZHI_OPENAI_VISION_TIMEOUT` | 60 | 单次推理超时（秒） |

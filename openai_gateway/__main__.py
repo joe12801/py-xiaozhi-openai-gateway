@@ -173,6 +173,11 @@ async def _cmd_serve(args: argparse.Namespace) -> int:
         _safe_print(f"  语音接口 : 已启用（默认输出 {settings.tts_format}）")
     else:
         _safe_print("  语音接口 : 不可用——未找到 ffmpeg，请先安装")
+    if settings.vision_enabled:
+        note = "" if settings.vision_api_key else "（未设置 API Key，带图请求会 401）"
+        _safe_print(f"  视觉模型 : {settings.vision_model} @ {settings.vision_base_url}{note}")
+    else:
+        _safe_print("  视觉模型 : 已关闭（图片/视频理解不可用）")
     _safe_print("")
     _safe_print("调用示例：")
     _safe_print(
@@ -253,12 +258,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_serve.add_argument(
         "--vision-base-url",
-        help="视觉模型的 OpenAI 兼容地址（默认智谱 https://open.bigmodel.cn/api/paas/v4）",
+        help="视觉模型的 OpenAI 兼容地址（默认 https://quick.994938.xyz/v1）",
     )
     p_serve.add_argument("--vision-api-key", help="视觉模型 API Key")
     p_serve.add_argument(
         "--vision-model",
-        help="视觉模型名（如 deepseek-v4.1-flash / glm-4v-flash）；不填则关闭图片/视频理解",
+        help="视觉模型名（默认 deepseek-v4.1-flash）；传空字符串则关闭图片/视频理解",
     )
     p_serve.add_argument("--vision-timeout", type=float, help="单次视觉推理超时（秒）")
     p_serve.add_argument(

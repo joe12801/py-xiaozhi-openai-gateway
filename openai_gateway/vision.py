@@ -5,6 +5,11 @@ content never reaches a model that can see it.  The gateway therefore resolves
 ``image_url`` / ``video_url`` parts itself through any OpenAI-compatible vision
 endpoint and hands the resulting text description to the device conversation.
 
+XiaoZhi's own ``vision/explain`` endpoint is never called: it only returns a
+``uuid`` plus "please call image_to_text", and the tool behind it lives on the
+platform side.  Images and video frames alike go to the configured model —
+by default ``deepseek-v4.1-flash``.
+
 Videos are reduced to evenly spaced frames with ``ffmpeg`` before being sent to
 the vision model, one description per frame, merged into a single paragraph.
 """
@@ -292,6 +297,11 @@ async def _describe(
     try:
         async with session.post(url, json=payload, headers=headers, timeout=timeout) as response:
             raw = await response.text()
+            if response.status in (401, 403):
+                raise VisionError(
+                    f"视觉模型鉴权失败（HTTP {response.status}）："
+                    "请检查 XIAOZHI_OPENAI_VISION_API_KEY 是否有效"
+                )
             if response.status != 200:
                 raise VisionError(
                     f"视觉模型返回 HTTP {response.status}：{raw.strip()[:200]}"
@@ -423,8 +433,8 @@ async def recognize_text(
     if not settings.vision_model:
         raise VisionNotConfigured(
             "网关没有配置视觉模型，无法识别手写。"
-            "请设置 XIAOZHI_OPENAI_VISION_MODEL（以及 BASE_URL / API_KEY），"
-            "例如 deepseek-v4.1-flash 或智谱 glm-4v-flash。"
+            "请设置 XIAOZHI_OPENAI_VISION_MODEL（默认 deepseek-v4.1-flash）"
+            "以及 VISION_BASE_URL / VISION_API_KEY。"
         )
     max_bytes = max(1, settings.vision_max_mb) * 1048576
     if len(data) > max_bytes:
@@ -490,8 +500,8 @@ async def expand_messages(messages: list[dict[str, Any]], settings) -> list[dict
     if not settings.vision_model:
         raise VisionNotConfigured(
             "请求里包含图片或视频，但网关没有配置视觉模型。"
-            "请设置 XIAOZHI_OPENAI_VISION_MODEL（以及 BASE_URL / API_KEY），"
-            "例如 deepseek-v4.1-flash 或智谱 glm-4v-flash。"
+            "请设置 XIAOZHI_OPENAI_VISION_MODEL（默认 deepseek-v4.1-flash）"
+            "以及 VISION_BASE_URL / VISION_API_KEY。"
         )
 
     timeout = aiohttp.ClientTimeout(total=settings.vision_timeout + 30)

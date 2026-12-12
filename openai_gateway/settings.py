@@ -59,9 +59,11 @@ class GatewaySettings:
     max_tts_chars: int = 1200
     tts_format: str = "mp3"
     model_aliases: str = ""
-    vision_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
+    # 默认视觉后端：deepseek-v4.1-flash（OpenAI 兼容中转站）。
+    # API Key 一律从环境变量/命令行给，不写进代码——仓库是公开的。
+    vision_base_url: str = "https://quick.994938.xyz/v1"
     vision_api_key: str | None = None
-    vision_model: str = ""
+    vision_model: str = "deepseek-v4.1-flash"
     vision_prompt: str | None = None
     vision_timeout: float = 60.0
     vision_max_frames: int = 4
@@ -94,11 +96,12 @@ class GatewaySettings:
             tts_format=_env_str("XIAOZHI_OPENAI_TTS_FORMAT", "mp3") or "mp3",
             model_aliases=_env_str("XIAOZHI_OPENAI_MODEL_ALIASES", "") or "",
             vision_base_url=_env_str(
-                "XIAOZHI_OPENAI_VISION_BASE_URL", "https://open.bigmodel.cn/api/paas/v4"
+                "XIAOZHI_OPENAI_VISION_BASE_URL", "https://quick.994938.xyz/v1"
             )
-            or "https://open.bigmodel.cn/api/paas/v4",
+            or "https://quick.994938.xyz/v1",
             vision_api_key=_env_str("XIAOZHI_OPENAI_VISION_API_KEY"),
-            vision_model=_env_str("XIAOZHI_OPENAI_VISION_MODEL", "") or "",
+            vision_model=_env_str("XIAOZHI_OPENAI_VISION_MODEL", "deepseek-v4.1-flash")
+            or "",
             vision_prompt=_env_str("XIAOZHI_OPENAI_VISION_PROMPT"),
             vision_timeout=_env_float("XIAOZHI_OPENAI_VISION_TIMEOUT", 60.0),
             vision_max_frames=_env_int("XIAOZHI_OPENAI_VISION_MAX_FRAMES", 4),
