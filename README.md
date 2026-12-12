@@ -145,7 +145,22 @@ print(client.chat.completions.create(
 
 ### 开启方式
 
-任意 OpenAI 兼容的视觉端点都行，推荐智谱 `glm-4v-flash`（免费）。
+任意 OpenAI 兼容的视觉端点都行，常用的两个：
+
+```bash
+# 智谱 glm-4v-flash（免费额度，日常够用）
+export XIAOZHI_OPENAI_VISION_BASE_URL=https://open.bigmodel.cn/api/paas/v4
+export XIAOZHI_OPENAI_VISION_API_KEY=你的key
+export XIAOZHI_OPENAI_VISION_MODEL=glm-4v-flash
+
+# deepseek-v4.1-flash（1M 上下文，读图、读字更稳）
+export XIAOZHI_OPENAI_VISION_BASE_URL=https://quick.994938.xyz/v1
+export XIAOZHI_OPENAI_VISION_API_KEY=你的key
+export XIAOZHI_OPENAI_VISION_MODEL=deepseek-v4.1-flash
+```
+
+`BASE_URL` 要写到 `/v1`，网关自己在后面拼 `/chat/completions`。换模型只改这三个
+环境变量再重启进程，代码一行都不用动；完整变量清单见仓库根目录的 `.env.example`。
 
 ### 手写/OCR 通道
 
@@ -162,19 +177,12 @@ curl -X POST http://127.0.0.1:8000/v1/ocr \
 裸字节（`Content-Type: image/png`）和 multipart 都收；可选用 `prompt` 字段
 覆盖默认提示词（比如让它输出 LaTeX）。图片几乎全白时网关直接返回 `""`，
 不会去问模型——空白纸会让视觉模型编出一整页无关内容，这条守卫是必要的。
-网关只读环境变量和命令行参数，用 `export` 或写进启动脚本：
-
-```bash
-# 智谱
-export XIAOZHI_OPENAI_VISION_BASE_URL=https://open.bigmodel.cn/api/paas/v4
-export XIAOZHI_OPENAI_VISION_API_KEY=你的key
-export XIAOZHI_OPENAI_VISION_MODEL=glm-4v-flash
-```
 
 也可以用命令行参数：
 
 ```bash
-xiaozhi-openai serve --vision-model glm-4v-flash --vision-api-key 你的key
+xiaozhi-openai serve --vision-model deepseek-v4.1-flash \
+    --vision-base-url https://quick.994938.xyz/v1 --vision-api-key 你的key
 ```
 
 换成 OpenAI / 通义 / 硅基流动只需改 `BASE_URL` 与 `MODEL`，接口形状一致。

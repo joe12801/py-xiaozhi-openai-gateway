@@ -258,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--vision-api-key", help="视觉模型 API Key")
     p_serve.add_argument(
         "--vision-model",
-        help="视觉模型名（如 glm-4v-flash）；不填则关闭图片/视频理解",
+        help="视觉模型名（如 deepseek-v4.1-flash / glm-4v-flash）；不填则关闭图片/视频理解",
     )
     p_serve.add_argument("--vision-timeout", type=float, help="单次视觉推理超时（秒）")
     p_serve.add_argument(

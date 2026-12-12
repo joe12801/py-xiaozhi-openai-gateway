@@ -424,7 +424,7 @@ async def recognize_text(
         raise VisionNotConfigured(
             "网关没有配置视觉模型，无法识别手写。"
             "请设置 XIAOZHI_OPENAI_VISION_MODEL（以及 BASE_URL / API_KEY），"
-            "例如智谱 glm-4v-flash（免费）。"
+            "例如 deepseek-v4.1-flash 或智谱 glm-4v-flash。"
         )
     max_bytes = max(1, settings.vision_max_mb) * 1048576
     if len(data) > max_bytes:
@@ -491,7 +491,7 @@ async def expand_messages(messages: list[dict[str, Any]], settings) -> list[dict
         raise VisionNotConfigured(
             "请求里包含图片或视频，但网关没有配置视觉模型。"
             "请设置 XIAOZHI_OPENAI_VISION_MODEL（以及 BASE_URL / API_KEY），"
-            "例如智谱 glm-4v-flash（免费）。"
+            "例如 deepseek-v4.1-flash 或智谱 glm-4v-flash。"
         )
 
     timeout = aiohttp.ClientTimeout(total=settings.vision_timeout + 30)

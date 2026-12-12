@@ -744,7 +744,7 @@ async def handle_ocr(request: web.Request) -> web.Response:
             400,
             "网关没有配置视觉模型，无法识别手写。"
             "请设置 XIAOZHI_OPENAI_VISION_MODEL（以及 BASE_URL / API_KEY），"
-            "例如智谱 glm-4v-flash（免费）。",
+            "例如 deepseek-v4.1-flash 或智谱 glm-4v-flash。",
             "invalid_request_error",
             "vision_not_configured",
         )
